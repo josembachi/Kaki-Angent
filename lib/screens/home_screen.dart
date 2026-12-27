@@ -8,6 +8,7 @@ import '../models/agent_action.dart';
 import '../services/ai_service.dart';
 import '../services/action_handler.dart';
 import '../services/live_voice_service.dart';
+import '../services/diagnostic_logger.dart';
 import '../services/visual_memory_service.dart';
 import '../services/speech_friendly_text.dart';
 import '../widgets/message_bubble.dart';
@@ -191,6 +192,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// Abre o ecrã de chamada full-screen na mesma app.
   Future<void> _openCallScreen({required bool isLive}) async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'CALL_SCREEN_OPEN_REQUESTED', details: {'mode': isLive ? 'live' : 'listen'}));
     // Só avançar quando o serviço nativo confirmar que recebeu o pedido de arranque.
     if (mounted) {
       setState(() {
@@ -409,6 +411,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleLive() async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'LIVE_BUTTON_TAPPED', details: {'currently_live': _isLive}));
     if (_isLive) {
       await _stopLive();
       return;
@@ -526,6 +529,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _sendMessage(String text) async {
     if (text.trim().isEmpty) return;
+    unawaited(DiagnosticLogger.instance.log('UI', 'CHAT_SEND_TAPPED', details: {'characters': text.trim().length}));
 
     // Visão automática: se o usuário pergunta o que a IA vê, captura a tela
     // e injeta a descrição visual no contexto ANTES de enviar ao LLM.
@@ -1101,6 +1105,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
   }
 
   Future<void> _toggleVoice() async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'VOICE_BUTTON_TAPPED', details: {'live': _isLive, 'listening': _isListening}));
     // Chamada tipo ChatGPT — abre CallScreen DIRETO (sem depender da notificação CallKit)
     if (_isLive) {
       await _liveVoiceService.toggleMute();
@@ -1125,6 +1130,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
   /// Mudo das respostas de voz da IA (indica estado local e envia ao serviço).
   Future<void> _toggleOutputMute() async {
     final next = !_outputMuted;
+    unawaited(DiagnosticLogger.instance.log('UI', 'OUTPUT_MUTE_TOGGLED', details: {'muted': next}));
     setState(() => _outputMuted = next);
     await _liveVoiceService.setOutputMuted(next);
   }
@@ -1132,6 +1138,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
   /// Ditado estilo WhatsApp (press-and-hold): precionar grava; largar envia.
   /// O envio acontece via speech_final publicado pelo serviço ao parar (release).
   Future<void> _micPressed() async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'MIC_BUTTON_PRESSED'));
     if (_isLoading) return;
     final session = ++_micSession;
     if (_isListening) {
@@ -1162,6 +1169,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
   }
 
   Future<void> _micReleased() async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'MIC_BUTTON_RELEASED'));
     // Invalida qualquer arranque pendente (toque/largada rápida).
     _micSession++;
     await _liveVoiceService.stopSingleListen();
