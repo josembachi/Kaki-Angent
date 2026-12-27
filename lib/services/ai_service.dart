@@ -14,7 +14,7 @@ class AiResponse {
 }
 
 class AiService {
-  static const String _defaultApiKey = 'c677cddfe1c04c95a61fdb0ae5c7942d.vLQvGfMfhUuQRHZ2UT9YzcL_';
+  static const String _defaultApiKey = '';
   static const String _defaultBaseUrl = 'https://api.deepseek.com';
   static const String _defaultModel = 'deepseek-chat';
   static const String nvidiaBaseUrl = 'https://integrate.api.nvidia.com/v1';
