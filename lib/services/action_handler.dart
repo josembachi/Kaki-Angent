@@ -63,6 +63,7 @@ class ActionHandler {
     try {
       onProgress?.call('A iniciar ação: ${action.action.replaceAll('_', ' ')}');
       String result;
+      bool actionSucceeded = true;
 
       switch (action.action) {
         case 'open_app':
@@ -182,6 +183,7 @@ class ActionHandler {
             }
           }
           final tStatus = termuxResult['status']?.toString() ?? 'error';
+          actionSucceeded = ['success', 'completed'].contains(tStatus.toLowerCase());
           final tOutput = termuxResult['output']?.toString() ?? '';
           unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'TERMUX_RESULT_RECEIVED_BY_APP', traceId: traceId, status: tStatus.toUpperCase(), details: {'output_characters': tOutput.length, 'output_preview': tOutput.length > 1200 ? tOutput.substring(0, 1200) : tOutput, 'return_code': termuxResult['return_code']}));
           terminal.logOutput(TerminalTarget.termux, tOutput, traceId: traceId);
@@ -208,6 +210,7 @@ class ActionHandler {
           terminal.logCmd(TerminalTarget.kali, kaliCommand, traceId: traceId);
           final kaliResult = await _kaliBridge.executeCommand(kaliCommand, traceId: traceId);
           final kStatus = kaliResult['status']?.toString() ?? 'error';
+          actionSucceeded = ['success', 'completed'].contains(kStatus.toLowerCase());
           final kOutput = kaliResult['output']?.toString() ?? '';
           unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'KALI_RESULT_RECEIVED_BY_APP', traceId: traceId, status: kStatus.toUpperCase(), details: {'output_characters': kOutput.length, 'output_preview': kOutput.length > 1200 ? kOutput.substring(0, 1200) : kOutput, 'return_code': kaliResult['return_code']}));
           terminal.logOutput(TerminalTarget.kali, kOutput, traceId: traceId);
@@ -403,14 +406,14 @@ class ActionHandler {
       }
 
       onProgress?.call('Ação concluída: ${action.action.replaceAll('_', ' ')}');
-      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: 'SUCCESS', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
       unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: 'SUCCESS', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
       unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_COMPLETED',
-        traceId: traceId, status: 'SUCCESS', durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
+        traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
         details: {'action': action.action}));
       return AgentActionResult(
         actionType: action.action,
-        success: true,
+        success: actionSucceeded,
         details: result,
       );
     } catch (e) {
