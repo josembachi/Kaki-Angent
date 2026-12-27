@@ -378,10 +378,8 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
       }
 
       if (stalledRounds >= 2) {
-        _report('⚠️ Nenhum progresso nas últimas iterações (passos repetidos). A terminar.');
-        isComplete = true;
-        finalReasoning = 'Tarefa travada (passos repetidos sem progresso).';
-        break;
+        _report('A execução ficou bloqueada: duas iterações sem progresso. A tarefa será marcada como falhada.');
+        throw StateError('Tarefa bloqueada: duas iterações sem progresso.');
       }
 
       step++;
