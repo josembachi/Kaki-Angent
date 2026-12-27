@@ -2392,8 +2392,8 @@ emojis, correct accents. If everything went well, reply exactly: OK
                       child: SizedBox(
                         // Área de toque fixa e generosa: o botão pode crescer
                         // sem perder o tracking do dedo durante a gravação.
-                        width: 84,
-                        height: 84,
+                        width: 72,
+                        height: 72,
                         child: Center(
                           child: GestureDetector(
                             behavior: HitTestBehavior.opaque,
@@ -2404,8 +2404,8 @@ emojis, correct accents. If everything went well, reply exactly: OK
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 180),
                               curve: Curves.easeOutCubic,
-                              width: _isListening ? 68 : 48,
-                              height: _isListening ? 68 : 48,
+                              width: _isListening ? 64 : 48,
+                              height: _isListening ? 64 : 48,
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
                                 color: _isListening
