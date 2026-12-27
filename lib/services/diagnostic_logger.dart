@@ -98,7 +98,7 @@ class DiagnosticLogger {
           if (level != 'ERROR' && !['FAILED', 'ERROR', 'EXIT_CODE_NONZERO', 'INTERRUPTED', 'CANCELLED'].contains(status)) return false;
         }
         return true;
-      }).take(limit.clamp(1, 500)).toList();
+      }).take(limit.clamp(1, 500).toInt()).toList();
     } catch (_) { return []; }
   }
 
