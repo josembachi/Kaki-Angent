@@ -49,7 +49,7 @@ class CommandTaskExecutor {
 
   /// Máximo hard de iterações no loop — independente do toggle 'disable max steps'
   /// da app. Evita loops infinitos mesmo quando a IA nunca sinaliza is_complete.
-  static const int _hardMaxSteps = 8;
+  static const int _hardMaxSteps = 40;
 
   void _report(String msg) => onProgress?.call(msg);
 
@@ -75,8 +75,10 @@ Rules:
 - Execute commands in order. Each command depends on the previous one completing.
 
 STOP RULES (CRITICAL):
-- Set "is_complete": true when: the goal is achieved, OR you already ran a command that achieves it, OR you are about to repeat a command you already ran.
-- NEVER run the same command twice. If a command already ran, do NOT run it again.
+- Set "is_complete": true ONLY after inspecting previous command results and confirming the goal is achieved.
+- If you provide one or more commands, those commands MUST be executed first. The app will send their real outputs back to you in the next turn.
+- Do not claim completion merely because a command was dispatched.
+- Avoid repeating commands unless the new output or changed state makes a repeat necessary.
 - Do NOT keep running "check", "verify", or "echo" commands after the goal is clearly done. Stop and set is_complete=true.
 - If you need more commands, run the SMALLEST useful set in one response, not one command per response.
 - When is_complete=true, put a concise "report" summarizing what was done and the final result.
@@ -285,7 +287,7 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
       } catch (e) {
         unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'PLANNER_REQUEST_FAILED', traceId: traceId, level: 'ERROR', status: 'FAILED', details: {'step': step + 1, 'error': e.toString()}));
         _report('Erro na IA: $e');
-        break;
+        throw StateError('O planeador de IA falhou no passo ${step + 1}: $e');
       }
 
       // 3. Parse da resposta
@@ -294,10 +296,8 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
       if (parsed == null) {
         consecutiveParseFails++;
         if (consecutiveParseFails >= 3) {
-          _report('IA não devolveu JSON válido 3x. A terminar.');
-          isComplete = true;
-          finalReasoning = 'A IA não cooperou (resposta inválida repetida).';
-          break;
+          _report('A IA devolveu três respostas inválidas. A tarefa será marcada como falhada, não como concluída.');
+          throw StateError('O planeador devolveu três respostas que não são JSON válido.');
         }
         _report('Resposta da IA não é JSON válido. A tentar novamente...');
         await Future.delayed(const Duration(seconds: 2));
@@ -308,20 +308,23 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
 
       final commands = parsed['commands'] as List? ?? [];
       final reasoning = parsed['reasoning'] as String? ?? '';
-      isComplete = parsed['is_complete'] == true;
+      final modelDeclaredComplete = parsed['is_complete'] == true;
       finalReasoning = reasoning;
       finalReport = parsed['report'] as String? ?? '';
 
-      if (isComplete) {
-        _report('Tarefa completa: $reasoning');
-        break;
-      }
-
+      // A completion claim is accepted only when there are no pending commands.
+      // If the model returns commands together with is_complete=true, execute
+      // them and ask the model to inspect their outputs in the next iteration.
       if (commands.isEmpty) {
-        _report('IA não retornou comandos. A terminar.');
-        isComplete = true;
-        break;
+        if (modelDeclaredComplete && results.isNotEmpty) {
+          isComplete = true;
+          _report('A IA analisou os resultados e confirmou a conclusão: $reasoning');
+          break;
+        }
+        _report('A IA não propôs comandos nem confirmou a conclusão.');
+        throw StateError('O planeador não devolveu comandos nem uma confirmação válida de conclusão.');
       }
+      isComplete = false;
 
       // 4. Executar cada comando — deteta comandos repetidos
       bool repeatedCommand = false;
@@ -370,17 +373,13 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
       }
 
       if (repeatedCommand && iterCommands.isEmpty) {
-        _report('⚠️ Só comandos repetidos fornecidos — sem progresso. A terminar.');
-        isComplete = true;
-        finalReasoning = 'A IA apenas repetiu comandos sem novos passos.';
-        break;
+        _report('A IA repetiu apenas comandos já executados. A tarefa será interrompida como bloqueada, sem falso sucesso.');
+        throw StateError('A execução ficou bloqueada: a IA repetiu comandos sem produzir um novo passo.');
       }
 
       if (stalledRounds >= 2) {
-        _report('⚠️ Nenhum progresso nas últimas iterações (passos repetidos). A terminar.');
-        isComplete = true;
-        finalReasoning = 'Tarefa travada (passos repetidos sem progresso).';
-        break;
+        _report('A execução ficou bloqueada: duas iterações sem progresso. A tarefa será marcada como falhada.');
+        throw StateError('Tarefa bloqueada: duas iterações sem progresso.');
       }
 
       step++;
@@ -388,9 +387,15 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
 
     // Limite de passos atingido sem conclusão clara
     if (!_cancelled && !isComplete) {
-      _report('Atingiu o limite de passos ($stepLimit). A gerar relatório.');
-      isComplete = true;
-      finalReasoning = 'Limite de passos atingido.';
+      _report('Limite de passos atingido ($stepLimit) sem confirmação de conclusão. A tarefa não será marcada como sucesso.');
+      await TaskHistoryLogger.logTask(
+        userGoal,
+        'Failed',
+        totalTokens,
+        results.length,
+        ['Execução incompleta: limite de passos atingido sem confirmação da IA.'],
+      );
+      throw StateError('Execução incompleta: limite de passos atingido sem confirmação da IA.');
     }
 
     // 6. Relatório final
@@ -422,7 +427,7 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
             : summary);
 
     unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'MULTISTEP_TASK_FINISHED', traceId: traceId, status: isComplete ? 'COMPLETED' : 'INCOMPLETE', details: {'commands_executed': results.length, 'report_characters': report.length, 'report_preview': report.length > 1500 ? report.substring(0, 1500) : report}));
-    _report('Tarefa concluída.');
+    _report('Tarefa concluída e confirmada pela IA.');
 
     await _notificationService.showTaskCompleteNotification(
       'Comandos Concluídos',

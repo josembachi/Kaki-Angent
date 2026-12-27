@@ -129,7 +129,7 @@ void main() {
     );
   });
 
-  test('reasoning-only model output falls back to a final-result message instead of the generic acknowledgement', () {
+  test('reasoning-only model output clearly reports that no final result was received', () {
     final normalized = AiService.normalizeVisibleContent(
       '<think>Estou pensando muito.</think>',
     );
