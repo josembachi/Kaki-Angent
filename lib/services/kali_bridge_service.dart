@@ -44,13 +44,6 @@ class KaliBridgeService {
   Future<void> loadConfig() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      // One-time migration: discard the previously embedded remote token.
-      // The user must enter a newly rotated token in Settings.
-      const migrationKey = 'kali_token_rotation_required_v1';
-      if (!(prefs.getBool(migrationKey) ?? false)) {
-        await prefs.remove('kali_token');
-        await prefs.setBool(migrationKey, true);
-      }
       _host = prefs.getString('kali_host') ?? _host;
       _port = prefs.getInt('kali_port') ?? _port;
       _token = prefs.getString('kali_token') ?? _token;
