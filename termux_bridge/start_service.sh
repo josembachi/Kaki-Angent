@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-AGENT_DIR="\${AGENT_HOME:-$HOME/.kali-agent}"
-SCRIPT_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")" && pwd)"
+AGENT_DIR="${AGENT_HOME:-$HOME/.kali-agent}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$AGENT_DIR"
 
 if [[ ! -f "$AGENT_DIR/agent_runtime.py" ]]; then
   cp "$SCRIPT_DIR/agent_runtime.py" "$AGENT_DIR/agent_runtime.py"
 fi
 
-if [[ -z "\${KALI_SERVER_TOKEN:-}" ]]; then
+if [[ -z "${KALI_SERVER_TOKEN:-}" ]]; then
   echo "Erro: define KALI_SERVER_TOKEN antes de iniciar."
-  echo "Exemplo: export KALI_SERVER_TOKEN=\"\$(python -c 'import secrets; print(secrets.token_urlsafe(32))')\""
+  echo "Exemplo: export KALI_SERVER_TOKEN=\"$(python -c 'import secrets; print(secrets.token_urlsafe(32))')\""
   exit 1
 fi
 
@@ -33,7 +33,7 @@ echo $! > "$PID_FILE"
 sleep 1
 if kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
   echo "Kali Agent runtime iniciado."
-  echo "Host: \${AGENT_BIND_HOST:-127.0.0.1}  Porta: \${AGENT_PORT:-8765}"
+  echo "Host: ${AGENT_BIND_HOST:-127.0.0.1}  Porta: ${AGENT_PORT:-8765}"
   echo "SQLite: $AGENT_DIR/runtime.sqlite3"
   echo "Logs: $AGENT_DIR/runtime.log"
 else
