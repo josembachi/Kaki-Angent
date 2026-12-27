@@ -66,8 +66,12 @@ show_url() {
     echo "  ngrok ainda a iniciar..."
   fi
   echo "----------------------------------------------"
-  echo "  Token:   kali-pa-9b01-c0de"
-  echo "  Teste:   curl -X POST $url/api/run -H 'X-Auth-Token: kali-pa-9b01-c0de' -d '{\"command\":\"whoami\"}'"
+  echo "  Autenticação: configure um token novo no servidor e na app (Settings)."
+  if [ -n "${KALI_SERVER_TOKEN:-}" ]; then
+    echo "  KALI_SERVER_TOKEN está definido (valor oculto)."
+  else
+    echo "  AVISO: KALI_SERVER_TOKEN não está definido neste ambiente."
+  fi
   echo
 
   # Loop de manutenção: restarta se ngrok morrer
