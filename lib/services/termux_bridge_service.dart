@@ -81,7 +81,7 @@ class TermuxBridgeService {
     } catch (_) { return false; }
   }
 
-  Future<Map<String, dynamic>> executeCommand(String command) async {
+  Future<Map<String, dynamic>> executeCommand(String command, {bool Function()? isCancellationRequested}) async {
     final trimmed = command.trim();
     if (trimmed.isEmpty) return {'status': 'error', 'output': 'Comando vazio.'};
     try {
@@ -102,6 +102,11 @@ class TermuxBridgeService {
       }
       final deadline = DateTime.now().add(requestTimeout);
       while (DateTime.now().isBefore(deadline)) {
+        if (isCancellationRequested?.call() == true) {
+          await http.post(Uri.parse(_baseUrl + '/api/jobs/' + jobId + '/cancel'), headers: _headers)
+              .timeout(const Duration(seconds: 5));
+          return {'status': 'cancelled', 'output': 'Tarefa cancelada pelo utilizador.', 'job_id': jobId, 'command': trimmed};
+        }
         final response = await http.get(Uri.parse(_baseUrl + '/api/jobs/' + jobId),
           headers: _headers).timeout(const Duration(seconds: 10));
         if (response.statusCode != 200) {
