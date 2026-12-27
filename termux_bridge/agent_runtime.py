@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Persistent Termux/Kali Agent runtime: SQLite jobs, REST API and WebSocket events.
+
+Install: python -m pip install aiohttp
+Run: KALI_SERVER_TOKEN='your-long-random-token' python agent_runtime.py
+The server binds to loopback by default. Set AGENT_BIND_HOST only when remote
+access is intentional and protected by a trusted network/TLS tunnel.
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import os
+import secrets
+import signal
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web, WSMsgType
+
+ROOT = Path(os.environ.get("AGENT_HOME", str(Path.home() / ".kali-agent")))
+ROOT.mkdir(parents=True, exist_ok=True)
+DB_PATH = ROOT / "runtime.sqlite3"
+TOKEN = os.environ.get("KALI_SERVER_TOKEN", "")
+HOST = os.environ.get("AGENT_BIND_HOST", "127.0.0.1")
+PORT = int(os.environ.get("AGENT_PORT", "8765"))
+COMMAND_TIMEOUT = int(os.environ.get("AGENT_COMMAND_TIMEOUT", "1800"))
+MAX_OUTPUT = int(os.environ.get("AGENT_MAX_OUTPUT", "200000"))
+WORKERS = max(1, min(int(os.environ.get("AGENT_WORKERS", "2")), 8))
+
+def connect_db() -> sqlite3.Connection:
+    db = sqlite3.connect(DB_PATH, timeout=15)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA busy_timeout=15000")
+    return db
+
+def init_db() -> None:
+    with connect_db() as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS jobs (
+          id TEXT PRIMARY KEY, command TEXT NOT NULL, status TEXT NOT NULL,
+          created_at REAL NOT NULL, updated_at REAL NOT NULL,
+          started_at REAL, finished_at REAL, exit_code INTEGER,
+          stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '',
+          error TEXT, cancel_requested INTEGER NOT NULL DEFAULT 0,
+          attempt INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+        CREATE TABLE IF NOT EXISTS events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,
+          event_type TEXT NOT NULL, message TEXT NOT NULL,
+          payload TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id, id);
+        """)
+        db.execute("""UPDATE jobs SET status='interrupted', updated_at=?,
+          error='Runtime terminou antes de confirmar a conclusão.'
+          WHERE status IN ('running','waiting')""", (time.time(),))
+
+def record_event(job_id: str, kind: str, message: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    event = {"job_id": job_id, "type": kind, "message": message,
+             "payload": payload or {}, "timestamp": time.time()}
+    with connect_db() as db:
+        db.execute("INSERT INTO events(job_id,event_type,message,payload,created_at) VALUES(?,?,?,?,?)",
+                   (job_id, kind, message, json.dumps(payload or {}), event["timestamp"]))
+    return event
+
+async def broadcast(app: web.Application, event: dict[str, Any]) -> None:
+    dead = []
+    for ws in app["sockets"]:
+        try:
+            await ws.send_json(event)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        app["sockets"].discard(ws)
+
+def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    data["cancel_requested"] = bool(data["cancel_requested"])
+    return data
+
+@web.middleware
+async def auth_middleware(request: web.Request, handler):
+    if request.path == "/health":
+        return await handler(request)
+    supplied = request.headers.get("X-Auth-Token", "")
+    if not TOKEN or not hmac.compare_digest(supplied, TOKEN):
+        raise web.HTTPUnauthorized(text="Token ausente ou inválido.")
+    return await handler(request)
+
+async def emit(app: web.Application, job_id: str, kind: str, message: str, payload=None):
+    await broadcast(app, record_event(job_id, kind, message, payload))
+
+async def run_job(app: web.Application, job_id: str) -> None:
+    with connect_db() as db:
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None or row["status"] != "queued":
+            return
+        command = row["command"]
+        db.execute("""UPDATE jobs SET status='running', started_at=?, updated_at=?,
+          attempt=attempt+1 WHERE id=?""", (time.time(), time.time(), job_id))
+    await emit(app, job_id, "started", "Execução iniciada.")
+    process = None
+    try:
+        process = await asyncio.create_subprocess_shell(
+            command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            cwd=str(ROOT), start_new_session=True)
+        app["processes"][job_id] = process
+        stdout_b, stderr_b = await asyncio.wait_for(process.communicate(), timeout=COMMAND_TIMEOUT)
+        stdout = stdout_b.decode(errors="replace")[-MAX_OUTPUT:]
+        stderr = stderr_b.decode(errors="replace")[-MAX_OUTPUT:]
+        code = process.returncode
+        with connect_db() as db:
+            current = db.execute("SELECT cancel_requested FROM jobs WHERE id=?", (job_id,)).fetchone()
+            cancelled = bool(current and current["cancel_requested"])
+            status = "cancelled" if cancelled else ("completed" if code == 0 else "failed")
+            db.execute("""UPDATE jobs SET status=?, updated_at=?, finished_at=?,
+              exit_code=?, stdout=?, stderr=? WHERE id=?""",
+              (status, time.time(), time.time(), code, stdout, stderr, job_id))
+        await emit(app, job_id, status, "Comando terminado.", {"exit_code": code})
+    except asyncio.TimeoutError:
+        if process and process.returncode is None:
+            process.kill()
+            await process.wait()
+        with connect_db() as db:
+            db.execute("UPDATE jobs SET status='failed',error=?,updated_at=?,finished_at=? WHERE id=?",
+                       ("Timeout após " + str(COMMAND_TIMEOUT) + " segundos.", time.time(), time.time(), job_id))
+        await emit(app, job_id, "failed", "Tempo limite excedido.")
+    except Exception as exc:
+        with connect_db() as db:
+            db.execute("UPDATE jobs SET status='failed',error=?,updated_at=?,finished_at=? WHERE id=?",
+                       (str(exc), time.time(), time.time(), job_id))
+        await emit(app, job_id, "failed", "Falha na execução.", {"error": str(exc)})
+    finally:
+        app["processes"].pop(job_id, None)
+
+async def worker(app: web.Application, queue: asyncio.Queue):
+    while True:
+        job_id = await queue.get()
+        try:
+            await run_job(app, job_id)
+        finally:
+            queue.task_done()
+
+async def create_job(request: web.Request):
+    body = await request.json()
+    command = str(body.get("command", "")).strip()
+    if not command:
+        raise web.HTTPBadRequest(text="Campo command obrigatório.")
+    job_id = uuid.uuid4().hex
+    now = time.time()
+    with connect_db() as db:
+        db.execute("INSERT INTO jobs(id,command,status,created_at,updated_at) VALUES(?,?,?,?,?)",
+                   (job_id, command, "queued", now, now))
+    await request.app["queue"].put(job_id)
+    await emit(request.app, job_id, "queued", "Tarefa adicionada à fila.")
+    return web.json_response({"id": job_id, "status": "queued"}, status=202)
+
+async def list_jobs(request: web.Request):
+    with connect_db() as db:
+        rows = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100").fetchall()
+    return web.json_response([row_to_dict(r) for r in rows])
+
+async def get_job(request: web.Request):
+    with connect_db() as db:
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (request.match_info["job_id"],)).fetchone()
+    if row is None:
+        raise web.HTTPNotFound(text="Tarefa não encontrada.")
+    return web.json_response(row_to_dict(row))
+
+async def cancel_job(request: web.Request):
+    job_id = request.match_info["job_id"]
+    with connect_db() as db:
+        row = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row is None:
+            raise web.HTTPNotFound(text="Tarefa não encontrada.")
+        if row["status"] in ("queued", "running"):
+            db.execute("UPDATE jobs SET cancel_requested=1,updated_at=? WHERE id=?", (time.time(), job_id))
+            process = request.app["processes"].get(job_id)
+            if process and process.returncode is None:
+                process.terminate()
+            elif row["status"] == "queued":
+                db.execute("UPDATE jobs SET status='cancelled',finished_at=? WHERE id=?", (time.time(), job_id))
+    await emit(request.app, job_id, "cancel_requested", "Cancelamento solicitado.")
+    return web.json_response({"id": job_id, "status": "cancel_requested"})
+
+async def job_events(request: web.Request):
+    job_id = request.match_info["job_id"]
+    with connect_db() as db:
+        rows = db.execute("SELECT * FROM events WHERE job_id=? ORDER BY id ASC LIMIT 500", (job_id,)).fetchall()
+    return web.json_response([{"id": r["id"], "type": r["event_type"], "message": r["message"],
+        "payload": json.loads(r["payload"]), "timestamp": r["created_at"]} for r in rows])
+
+async def websocket_events(request: web.Request):
+    ws = web.WebSocketResponse(heartbeat=25)
+    await ws.prepare(request)
+    request.app["sockets"].add(ws)
+    await ws.send_json({"type": "connected", "message": "Canal de eventos ligado."})
+    async for msg in ws:
+        if msg.type == WSMsgType.TEXT:
+            if msg.data == "ping":
+                await ws.send_json({"type": "pong", "timestamp": time.time()})
+        elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
+            break
+    request.app["sockets"].discard(ws)
+    return ws
+
+async def health(_request: web.Request):
+    return web.json_response({"online": True, "runtime": "Kali Agent", "database": str(DB_PATH)})
+
+async def on_startup(app: web.Application):
+    init_db()
+    app["workers"] = [asyncio.create_task(worker(app, app["queue"])) for _ in range(WORKERS)]
+
+async def on_cleanup(app: web.Application):
+    for task in app["workers"]:
+        task.cancel()
+    await asyncio.gather(*app["workers"], return_exceptions=True)
+    for process in app["processes"].values():
+        if process.returncode is None:
+            process.terminate()
+
+def create_app():
+    app = web.Application(middlewares=[auth_middleware], client_max_size=1024 * 1024)
+    app["queue"] = asyncio.Queue()
+    app["sockets"] = set()
+    app["processes"] = {}
+    app.on_startup.append(on_startup)
+    app.on_cleanup.append(on_cleanup)
+    app.router.add_get("/health", health)
+    app.router.add_post("/api/jobs", create_job)
+    app.router.add_get("/api/jobs", list_jobs)
+    app.router.add_get("/api/jobs/{job_id}", get_job)
+    app.router.add_post("/api/jobs/{job_id}/cancel", cancel_job)
+    app.router.add_get("/api/jobs/{job_id}/events", job_events)
+    app.router.add_get("/ws/events", websocket_events)
+    return app
+
+if __name__ == "__main__":
+    if not TOKEN:
+        raise SystemExit("Defina KALI_SERVER_TOKEN com um token longo antes de iniciar.")
+    web.run_app(create_app(), host=HOST, port=PORT)
