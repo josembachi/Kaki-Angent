@@ -26,6 +26,7 @@ jobs:
         run: |
           python -m pip install -r termux_bridge/requirements.txt
           python -m py_compile termux_bridge/agent_runtime.py
+          bash -n termux_bridge/start_service.sh termux_bridge/install_boot.sh kali-server/start_remote.sh
           python -m unittest discover -s termux_bridge -p "test_*.py" -v
 
       - uses: actions/setup-java@v4
