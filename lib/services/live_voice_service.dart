@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
+import 'diagnostic_logger.dart';
 
 import '../config/voice_microphone_config.dart';
 
@@ -12,7 +13,12 @@ class LiveVoiceService {
   Stream<Map<String, dynamic>> get events {
     _eventStream ??= _eventChannel.receiveBroadcastStream().map((event) {
       if (event is Map) {
-        return Map<String, dynamic>.from(event);
+        final mapped = Map<String, dynamic>.from(event);
+        final eventName = (mapped['event'] ?? 'unknown').toString();
+        unawaited(DiagnosticLogger.instance.log('LIVE_VOICE', eventName,
+          level: eventName.contains('error') ? 'ERROR' : 'INFO',
+          status: eventName.toUpperCase()));
+        return mapped;
       }
       return <String, dynamic>{'event': 'unknown', 'payload': event};
     });
@@ -80,10 +86,19 @@ class LiveVoiceService {
   }
 
   Future<bool> _invoke(String method, [Map<String, Object?>? arguments]) async {
+    final started = DateTime.now();
+    unawaited(DiagnosticLogger.instance.log('VOICE_CONTROL', 'METHOD_REQUESTED', details: {'method': method}));
     try {
       final result = await _channel.invokeMethod<bool>(method, arguments);
-      return result ?? false;
-    } on PlatformException {
+      final success = result ?? false;
+      unawaited(DiagnosticLogger.instance.log('VOICE_CONTROL', 'METHOD_FINISHED',
+        status: success ? 'SUCCESS' : 'REJECTED', durationMs: DateTime.now().difference(started).inMilliseconds,
+        details: {'method': method}));
+      return success;
+    } on PlatformException catch (error) {
+      unawaited(DiagnosticLogger.instance.log('VOICE_CONTROL', 'METHOD_FAILED', level: 'ERROR', status: 'FAILED',
+        durationMs: DateTime.now().difference(started).inMilliseconds,
+        details: {'method': method, 'error': error.message ?? error.code}));
       return false;
     }
   }
