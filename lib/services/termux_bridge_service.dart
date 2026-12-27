@@ -68,6 +68,7 @@ class TermuxBridgeService {
     }
     for (final result in results.take(5)) {
       buffer.writeln('status=' + (result['status'] ?? 'unknown').toString() +
+        ' exit_code=' + (result['exit_code'] ?? 'unknown').toString() +
         ' command=' + (result['command'] ?? '').toString());
     }
     return buffer.toString();
