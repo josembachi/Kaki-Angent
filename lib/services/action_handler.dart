@@ -410,24 +410,38 @@ class ActionHandler {
               }
             }
           }
-          if (requestedTrace.isEmpty || requestedTrace.length > 160) {
+          if (requestedTrace.length > 160) {
             actionSucceeded = false;
-            result = jsonEncode({'message': 'Não existem execuções com trace_id nos logs disponíveis.', 'logs_available': true});
+            result = 'O trace_id indicado é inválido.';
             break;
           }
-          final traceRecords = await DiagnosticLogger.instance.read(
-            limit: 500,
-            traceId: requestedTrace,
-          );
+          final traceRecords = requestedTrace.isEmpty
+              ? await DiagnosticLogger.instance.read(limit: 100)
+              : await DiagnosticLogger.instance.read(limit: 100, traceId: requestedTrace);
           final relatedFailures = await DiagnosticLogger.instance.read(
-            limit: 100,
+            limit: 60,
             failuresOnly: true,
           );
+          final compactRecords = traceRecords.map((record) {
+            final details = Map<String, dynamic>.from(
+              record['details'] is Map ? record['details'] as Map : const {},
+            );
+            for (final entry in details.entries.toList()) {
+              final value = entry.value;
+              if (value is String && value.length > 500) {
+                details[entry.key] = value.substring(0, 500);
+              }
+            }
+            return <String, dynamic>{...record, 'details': details};
+          }).toList();
           result = jsonEncode({
-            'trace_id': requestedTrace,
-            'count': traceRecords.length,
-            'logs': traceRecords,
-            'recent_failures': relatedFailures.where((record) => record['trace_id'] == requestedTrace).toList(),
+            'trace_id': requestedTrace.isEmpty ? null : requestedTrace,
+            'correlation': requestedTrace.isEmpty ? 'trace_id_unavailable_recent_logs_only' : 'trace_id_matched',
+            'count': compactRecords.length,
+            'logs': compactRecords,
+            'recent_failures': relatedFailures
+                .where((record) => requestedTrace.isEmpty || record['trace_id'] == requestedTrace)
+                .take(20).toList(),
           });
           break;
 
