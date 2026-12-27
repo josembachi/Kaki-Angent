@@ -13,7 +13,6 @@ import hmac
 from contextlib import contextmanager
 import json
 import os
-import secrets
 import signal
 import sqlite3
 import time
@@ -93,6 +92,17 @@ async def broadcast(app: web.Application, event: dict[str, Any]) -> None:
     for ws in dead:
         app["sockets"].discard(ws)
 
+def terminate_process_group(process: asyncio.subprocess.Process, sig: int) -> None:
+    if process.returncode is not None:
+        return
+    try:
+        os.killpg(process.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        try:
+            process.send_signal(sig)
+        except ProcessLookupError:
+            pass
+
 def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     data = dict(row)
     data["cancel_requested"] = bool(data["cancel_requested"])
@@ -139,7 +149,7 @@ async def run_job(app: web.Application, job_id: str) -> None:
         await emit(app, job_id, status, "Comando terminado.", {"exit_code": code})
     except asyncio.TimeoutError:
         if process and process.returncode is None:
-            process.kill()
+            terminate_process_group(process, signal.SIGKILL)
             await process.wait()
         with db_session() as db:
             db.execute("UPDATE jobs SET status='failed',error=?,updated_at=?,finished_at=? WHERE id=?",
@@ -197,7 +207,7 @@ async def cancel_job(request: web.Request):
             db.execute("UPDATE jobs SET cancel_requested=1,updated_at=? WHERE id=?", (time.time(), job_id))
             process = request.app["processes"].get(job_id)
             if process and process.returncode is None:
-                process.terminate()
+                terminate_process_group(process, signal.SIGTERM)
             elif row["status"] == "queued":
                 db.execute("UPDATE jobs SET status='cancelled',finished_at=? WHERE id=?", (time.time(), job_id))
     await emit(request.app, job_id, "cancel_requested", "Cancelamento solicitado.")
@@ -284,7 +294,7 @@ async def on_cleanup(app: web.Application):
     await asyncio.gather(*app["workers"], return_exceptions=True)
     for process in app["processes"].values():
         if process.returncode is None:
-            process.terminate()
+            terminate_process_group(process, signal.SIGTERM)
 
 def create_app():
     app = web.Application(middlewares=[auth_middleware], client_max_size=1024 * 1024)
