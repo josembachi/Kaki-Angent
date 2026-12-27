@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../main.dart';
@@ -18,11 +19,24 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
   Map<String, dynamic>? _analytics;
   List<Map<String, dynamic>> _diagnosticLogs = [];
   bool _isLoading = true;
+  Timer? _diagnosticRefreshTimer;
 
   @override
   void initState() {
     super.initState();
     _loadHistory();
+    _diagnosticRefreshTimer = Timer.periodic(const Duration(seconds: 2), (_) => _refreshDiagnosticLogs());
+  }
+
+  @override
+  void dispose() {
+    _diagnosticRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refreshDiagnosticLogs() async {
+    final logs = await DiagnosticLogger.instance.read(limit: 100);
+    if (mounted) setState(() => _diagnosticLogs = logs);
   }
 
   Future<void> _loadHistory() async {
@@ -119,7 +133,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
           IconButton(
             tooltip: 'Limpar logs do sistema',
             icon: const Icon(Icons.cleaning_services_outlined),
-            onPressed: _diagnosticLogs.isEmpty ? null : _clearDiagnosticLogs,
+            onPressed: _clearDiagnosticLogs,
           ),
           IconButton(
             icon: const Icon(Icons.delete),
@@ -143,7 +157,10 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                           if (_diagnosticLogs.isEmpty)
                             const ListTile(title: Text('Ainda não existem logs de diagnóstico.'))
                           else
-                            ..._diagnosticLogs.take(40).map((entry) {
+                            SizedBox(
+                              height: 260,
+                              child: ListView(
+                                children: _diagnosticLogs.take(40).map((entry) {
                               final details = entry['details'] is Map ? entry['details'] as Map : const {};
                               final isError = entry['level'] == 'ERROR';
                               return ListTile(
@@ -155,13 +172,15 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                                 subtitle: Text('${entry['timestamp'] ?? ''}  ${details.entries.map((e) => '${e.key}: ${e.value}').join(' • ')}',
                                   style: const TextStyle(fontSize: 11)),
                               );
-                            }),
+                                }).toList(),
+                              ),
+                            ),
                           Padding(
                             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                             child: Align(
                               alignment: Alignment.centerRight,
                               child: TextButton.icon(
-                                onPressed: _diagnosticLogs.isEmpty ? null : _clearDiagnosticLogs,
+                                onPressed: _clearDiagnosticLogs,
                                 icon: const Icon(Icons.delete_outline),
                                 label: const Text('Limpar logs'),
                                 style: TextButton.styleFrom(foregroundColor: Colors.red),
