@@ -71,7 +71,7 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
     // vazio), publicamos o que já tínhamos para não perder a fala do utilizador.
     private var holdToTalkBestText: String = ""
     private var holdToTalkBestAt: Long = 0L
-    private var fullDuplexEnabled = true // Só Voice — Listening removido
+    private var fullDuplexEnabled = false // Half-duplex: o microfone fica suspenso durante a fala da IA.
     private var dummyRecorder: AudioRecord? = null
     private var dummyThread: Thread? = null
     private var lastTtsText: String = ""
@@ -448,19 +448,54 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
     }
 
     private fun startRecognition() {
-        if (!isLiveSession || speechRecognizer == null) return
-        if (isLiveSession && isMuted) return
+        if (!isLiveSession || isMuted || isSpeaking) return
+        if (speechRecognizer == null) setupSpeechRecognizer()
+        if (speechRecognizer == null) {
+            isListening = false
+            publishEvent(mapOf("event" to "speech_error", "code" to "recognizer_unavailable"))
+            return
+        }
         try {
-            if (isListening) {
-                speechRecognizer?.cancel()
-            }
+            if (isListening) speechRecognizer?.cancel()
             speechRecognizer?.startListening(recognizerIntent)
             isListening = true
-            updateNotification("Listening...")
-        } catch (error: Exception) {
+            updateNotification("Starting microphone...")
+        } catch (firstError: Exception) {
+            Log.w("LiveVoiceService", "SpeechRecognizer restart required", firstError)
             isListening = false
-            publishEvent(mapOf("event" to "speech_error", "code" to error.message))
-            updateNotification("Speech recognition failed")
+            try { speechRecognizer?.destroy() } catch (_: Exception) {}
+            speechRecognizer = null
+            setupSpeechRecognizer()
+            try {
+                speechRecognizer?.startListening(recognizerIntent)
+                isListening = speechRecognizer != null
+                if (!isListening) throw IllegalStateException("SpeechRecognizer unavailable after recreation")
+                updateNotification("Starting microphone...")
+            } catch (retryError: Exception) {
+                isListening = false
+                Log.e("LiveVoiceService", "Speech recognition failed after retry", retryError)
+                publishEvent(mapOf("event" to "speech_error", "code" to (retryError.message ?: "recognition_start_failed")))
+                updateNotification("Speech recognition failed")
+            }
+        }
+    }
+
+    /** Suspende a captura sem pedir resultados finais, evitando que o TTS entre no reconhecimento. */
+    private fun pauseRecognitionForSpeech() {
+        isSpeaking = true
+        if (isListening) {
+            try { speechRecognizer?.cancel() } catch (_: Exception) {}
+        }
+        isListening = false
+    }
+
+    /** Retoma apenas o modo que estava activo antes da resposta falada. */
+    private fun resumeRecognitionAfterSpeech() {
+        isSpeaking = false
+        when {
+            isCallkitListen && !isMuted -> startRecognitionCallkit()
+            isLiveSession && !isMuted -> startRecognition()
+            else -> updateNotification("Live voice session")
         }
     }
 
@@ -528,9 +563,8 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
         lastTtsWords = text.lowercase().split(Regex("\\W+")).filter { it.length >= 3 }.toSet()
         lastTtsStartMs = System.currentTimeMillis()
         ttsGraceEndMs = lastTtsStartMs + 1200 // 1.2s de graça
-        if (!fullDuplexEnabled && isListening) {
-            stopRecognition()
-        }
+        // Half-duplex: fecha a captura antes de reproduzir a resposta.
+        pauseRecognitionForSpeech()
         val params = Bundle().apply {
             putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "live_voice_response")
             putString(TextToSpeech.Engine.KEY_PARAM_STREAM, "3")
@@ -552,14 +586,7 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
                 )
             }
         } catch (_: Exception) {}
-        if (fullDuplexEnabled && (isLiveSession || isCallkitListen) && !isMuted && !isListening) {
-            startRecognitionCallkit()
-        }
-        if (VoiceMicrophoneConfigBridge.isEnabled(applicationContext)) {
-            if (isLiveSession || isCallkitListen) {
-                startRecognitionCallkit()
-            }
-        }
+
     }
 
     private fun buildNotification(content: String): Notification {
@@ -632,44 +659,37 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
                     isSpeaking = true
                     if (VoiceMicrophoneConfigBridge.isEnabled(applicationContext)) {
                         VoiceMicrophoneConfigBridge.setOwner(applicationContext, MicrophoneOwner.kali.name)
-                        if (isLiveSession || isCallkitListen) {
-                            startRecognitionCallkit()
-                        }
                     }
+                    // O reconhecimento permanece suspenso durante toda a reprodução TTS.
                     publishEvent(mapOf("event" to "speaking_started"))
                     updateNotification("Speaking response")
                 }
 
                 override fun onDone(utteranceId: String?) {
-                    isSpeaking = false
                     publishEvent(mapOf("event" to "speaking_finished"))
                     if (VoiceMicrophoneConfigBridge.isEnabled(applicationContext)) {
                         VoiceMicrophoneConfigBridge.setOwner(applicationContext, MicrophoneOwner.none.name)
                     }
-                    when {
-                        isCallkitListen -> startRecognitionCallkit()
-                        isLiveSession && !isMuted -> startRecognition()
-                        else -> updateNotification("Live voice session")
-                    }
+                    resumeRecognitionAfterSpeech()
                 }
 
                 override fun onError(utteranceId: String?) {
-                    isSpeaking = false
                     publishEvent(mapOf("event" to "speaking_finished"))
                     if (VoiceMicrophoneConfigBridge.isEnabled(applicationContext)) {
                         VoiceMicrophoneConfigBridge.setOwner(applicationContext, MicrophoneOwner.none.name)
                     }
-                    when {
-                        isCallkitListen -> startRecognitionCallkit()
-                        isLiveSession && !isMuted -> startRecognition()
-                        else -> updateNotification("Live voice session")
-                    }
+                    resumeRecognitionAfterSpeech()
                 }
             })
         }
     }
 
-    override fun onReadyForSpeech(params: Bundle?) {}
+    override fun onReadyForSpeech(params: Bundle?) {
+        if (!isSpeaking && (isLiveSession || isCallkitListen)) {
+            publishEvent(mapOf("event" to "microphone_ready"))
+            updateNotification("Listening...")
+        }
+    }
 
     override fun onBeginningOfSpeech() {
         publishEvent(mapOf("event" to "speech_partial", "text" to ""))
@@ -691,6 +711,11 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
     }
 
     override fun onError(error: Int) {
+        // cancel() é esperado quando suspendemos o microfone para o TTS.
+        if (isSpeaking) {
+            isListening = false
+            return
+        }
         if (pendingStopAfterResult) {
             // Largou e o reconhecedor terminou por erro (ex.: stopListening -> onError).
             // Mesmo teardown do onResults, sem restart.
@@ -735,6 +760,11 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
     }
 
     override fun onResults(results: Bundle?) {
+        // Descarta qualquer resultado atrasado recebido depois de iniciar o TTS.
+        if (isSpeaking) {
+            isListening = false
+            return
+        }
         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
         var wasEcho = false
         if (!matches.isNullOrEmpty()) {
@@ -798,20 +828,13 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
     }
 
     override fun onPartialResults(partialResults: Bundle?) {
+        // Não aceitar barge-in automático: a voz de saída nunca deve virar entrada.
+        if (isSpeaking) return
         val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
         if (!matches.isNullOrEmpty()) {
             val text = matches[0]
             // Enquanto TTS fala: ignora tudo nos 2.5s iniciais, depois só barge-in com volume alto e não-eco
-            if (fullDuplexEnabled && isSpeaking) {
-                if (System.currentTimeMillis() < ttsGraceEndMs) return
-                if (isEcho(text)) return
-                // Calibrado mais agressivo: RMS >= 5.0 (usuário bem perto), eco tipicamente 1-3
-                if (lastRmsDb < 1.5f) return
-                tts?.stop()
-                isSpeaking = false
-                publishEvent(mapOf("event" to "speaking_finished"))
-                if (!isCallkitListen) updateNotification("Ouvindo (interrompido)...")
-            }
+                // A interrupção por voz foi desactivada: só o botão de interrupção pode parar o TTS.
 // Hold-to-talk: guarda a transcrição mais recente/completa para
             // poder publicá-la se o onError chegar em vez do onResults.
             if (isCallkitListen && holdToTalk && !isEcho(text)) {
