@@ -381,7 +381,7 @@ class ActionHandler {
 
         // ─── Read-only diagnostic tools for the AI ───────────────────
         case 'read_diagnostic_logs':
-          final logLimit = ((action.params['limit'] as num?)?.toInt() ?? 100).clamp(1, 250).toInt();
+          final logLimit = ((action.params['limit'] as num?)?.toInt() ?? 80).clamp(1, 100).toInt();
           final logModule = action.params['module']?.toString();
           final requestedTrace = action.params['trace_id']?.toString();
           final onlyFailures = action.params['failures_only'] == true;
