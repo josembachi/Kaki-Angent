@@ -296,10 +296,8 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
       if (parsed == null) {
         consecutiveParseFails++;
         if (consecutiveParseFails >= 3) {
-          _report('IA não devolveu JSON válido 3x. A terminar.');
-          isComplete = true;
-          finalReasoning = 'A IA não cooperou (resposta inválida repetida).';
-          break;
+          _report('A IA devolveu três respostas inválidas. A tarefa será marcada como falhada, não como concluída.');
+          throw StateError('O planeador devolveu três respostas que não são JSON válido.');
         }
         _report('Resposta da IA não é JSON válido. A tentar novamente...');
         await Future.delayed(const Duration(seconds: 2));
@@ -375,10 +373,8 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
       }
 
       if (repeatedCommand && iterCommands.isEmpty) {
-        _report('⚠️ Só comandos repetidos fornecidos — sem progresso. A terminar.');
-        isComplete = true;
-        finalReasoning = 'A IA apenas repetiu comandos sem novos passos.';
-        break;
+        _report('A IA repetiu apenas comandos já executados. A tarefa será interrompida como bloqueada, sem falso sucesso.');
+        throw StateError('A execução ficou bloqueada: a IA repetiu comandos sem produzir um novo passo.');
       }
 
       if (stalledRounds >= 2) {
