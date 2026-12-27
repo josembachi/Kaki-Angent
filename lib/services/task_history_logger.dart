@@ -35,6 +35,25 @@ class TaskHistoryLogger {
     return File('${directory.path}/task_errors.jsonl');
   }
 
+  static Future<void> _appendBounded(
+    File file,
+    Map<String, dynamic> data, {
+    int maxBytes = 1024 * 1024,
+    int maxLines = 1000,
+  }) async {
+    await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+    if (await file.length() <= maxBytes) return;
+    final lines = await file.readAsLines();
+    final retained = lines.length > maxLines
+        ? lines.sublist(lines.length - maxLines)
+        : lines;
+    while (retained.length > 1 &&
+        utf8.encode(retained.join('\n')).length > maxBytes) {
+      retained.removeAt(0);
+    }
+    await file.writeAsString(retained.join('\n') + (retained.isEmpty ? '' : '\n'));
+  }
+
   /// Appends a task execution record to the history file
   static Future<void> logTask(String goal, String status, int totalTokens, int steps, List<String> trace) async {
     try {
@@ -45,11 +64,11 @@ class TaskHistoryLogger {
         "status": status, // "Success", "Failed", "Cancelled"
         "total_tokens": totalTokens,
         "steps_taken": steps,
-        "trace": trace,
+        "trace": trace.take(300).map((entry) => entry.length > 1000 ? entry.substring(0, 1000) : entry).toList(),
         "timestamp": DateTime.now().toIso8601String(),
       };
       
-      await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+      await _appendBounded(file, data);
       await DiagnosticLogger.instance.log('TASK_HISTORY', 'TASK_RECORDED', details: {'status': status, 'steps': steps, 'tokens': totalTokens});
     } catch (e) {
       print('Failed to write task history: $e');
@@ -67,14 +86,14 @@ class TaskHistoryLogger {
     try {
       final file = await backgroundObservationsFile;
       final data = {
-        'goal': goal.trim(),
+        'goal': goal.trim().substring(0, goal.trim().length > 2000 ? 2000 : goal.trim().length),
         'step': stepId,
         'package_name': packageName ?? 'unknown',
-        'screen_dump': screenDump,
-        'screenshot_base64': screenshotBase64 ?? '',
+        'screen_dump': screenDump.length > 32768 ? screenDump.substring(0, 32768) : screenDump,
+        'screenshot_base64': (screenshotBase64 ?? '').length > 262144 ? (screenshotBase64 ?? '').substring(0, 262144) : (screenshotBase64 ?? ''),
         'timestamp': DateTime.now().toIso8601String(),
       };
-      await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+      await _appendBounded(file, data, maxBytes: 2 * 1024 * 1024, maxLines: 30);
       await DiagnosticLogger.instance.log('BACKGROUND_AUTOMATION', 'SCREEN_OBSERVATION_RECORDED', details: {'step': stepId, 'package': packageName ?? 'unknown'});
     } catch (e) {
       print('Failed to write background observation: $e');
@@ -96,12 +115,12 @@ class TaskHistoryLogger {
         'goal': goal.trim(),
         'step': stepId,
         'package_name': packageName ?? 'unknown',
-        'summary': summary,
-        'details': details,
-        'screenshot_base64': screenshotBase64 ?? '',
+        'summary': summary.length > 2000 ? summary.substring(0, 2000) : summary,
+        'details': details.length > 32768 ? details.substring(0, 32768) : details,
+        'screenshot_base64': (screenshotBase64 ?? '').length > 262144 ? (screenshotBase64 ?? '').substring(0, 262144) : (screenshotBase64 ?? ''),
         'timestamp': DateTime.now().toIso8601String(),
       };
-      await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+      await _appendBounded(file, data, maxBytes: 1024 * 1024, maxLines: 100);
     } catch (e) {
       print('Failed to write background error log: $e');
     }
