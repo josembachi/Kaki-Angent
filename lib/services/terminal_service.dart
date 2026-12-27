@@ -20,6 +20,7 @@ class TerminalEntry {
   final String text;
   final String? status;
   final int? returnCode;
+  final String? traceId;
 
   TerminalEntry({
     required this.timestamp,
@@ -28,6 +29,7 @@ class TerminalEntry {
     required this.text,
     this.status,
     this.returnCode,
+    this.traceId,
   });
 
   String get targetLabel {
@@ -79,28 +81,30 @@ class TerminalService {
   }
 
   /// Comando enviado (pela IA ou pelo utilizador no manual).
-  void logCmd(TerminalTarget target, String command) {
+  void logCmd(TerminalTarget target, String command, {String? traceId}) {
     _add(TerminalEntry(
       timestamp: DateTime.now(),
       target: target,
       type: TerminalEntryType.cmd,
       text: command,
+      traceId: traceId,
     ));
   }
 
   /// Output bruto do servidor.
-  void logOutput(TerminalTarget target, String output) {
+  void logOutput(TerminalTarget target, String output, {String? traceId}) {
     if (output.trim().isEmpty) return;
     _add(TerminalEntry(
       timestamp: DateTime.now(),
       target: target,
       type: TerminalEntryType.output,
       text: output,
+      traceId: traceId,
     ));
   }
 
   /// Estado final de um comando (SUCCESS/ERROR/blocked + return_code).
-  void logResult(TerminalTarget target, {required String status, int? returnCode}) {
+  void logResult(TerminalTarget target, {required String status, int? returnCode, String? traceId}) {
     _add(TerminalEntry(
       timestamp: DateTime.now(),
       target: target,
@@ -108,6 +112,7 @@ class TerminalService {
       text: status,
       status: status,
       returnCode: returnCode,
+      traceId: traceId,
     ));
   }
 
