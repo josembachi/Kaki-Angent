@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'agent_task_database.dart';
+import 'agent_task_database.dart';\nimport 'diagnostic_logger.dart';
 
 enum AgentTaskStatus { queued, running, waiting, completed, failed, cancelled, interrupted }
 
@@ -128,7 +128,7 @@ class AgentJobManager {
       {Map<String, dynamic> payload = const {}}) async {
     await _database.appendEvent(taskId: id, type: type, message: message,
       payloadJson: jsonEncode(payload));
-    _events.add(AgentTaskEvent(taskId: id, type: type, message: message,
+    unawaited(DiagnosticLogger.instance.log('BACKGROUND_JOB', type,\n      level: type == 'failed' ? 'ERROR' : 'INFO', status: type.toUpperCase(),\n      operationId: id, details: {'message': message}));\n    _events.add(AgentTaskEvent(taskId: id, type: type, message: message,
       payload: payload, createdAt: DateTime.now().toUtc()));
   }
 
