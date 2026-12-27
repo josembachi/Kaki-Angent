@@ -2,21 +2,32 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
-/// Service that communicates with the Termux Background Server
-/// running in Termux on the same device.
-///
-/// The user starts the server in Termux:
-///   python ~/termux-comand-center/server.py
-///
-/// Then the app communicates via HTTP on 127.0.0.1:8765
+/// Client for the persistent SQLite runtime hosted by Termux.
 class TermuxBridgeService {
   static const String serverHost = '127.0.0.1';
   static const int serverPort = 8765;
-  // Sem timeout — comandos longos (pkg install etc) podem demorar minutos
   static const Duration requestTimeout = Duration(minutes: 30);
+  static const String _tokenKey = 'termux_server_token';
 
+  String _token = '';
   String get _baseUrl => 'http://$serverHost:$serverPort';
+  Map<String, String> get _headers => {
+    'Content-Type': 'application/json',
+    if (_token.isNotEmpty) 'X-Auth-Token': _token,
+  };
+
+  Future<void> loadConfig() async {
+    final prefs = await SharedPreferences.getInstance();
+    _token = prefs.getString(_tokenKey) ?? '';
+  }
+
+  Future<void> saveToken(String value) async {
+    _token = value.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_tokenKey, _token);
+  }
 
   static String formatAgentContext({
     required bool isAvailable,
@@ -24,183 +35,125 @@ class TermuxBridgeService {
     List<Map<String, dynamic>> results = const [],
   }) {
     final buffer = StringBuffer();
-    buffer.writeln('TERMUX BRIDGE STATUS: ${isAvailable ? 'available' : 'offline'}');
+    buffer.writeln('TERMUX BRIDGE STATUS: ' + (isAvailable ? 'available' : 'offline'));
     if (recentLogs.trim().isNotEmpty) {
       buffer.writeln('RECENT LOGS:');
       buffer.writeln(recentLogs.trim());
     }
-    if (results.isNotEmpty) {
-      buffer.writeln('LAST RESULTS:');
-      for (final result in results.take(5)) {
-        final status = result['status'] ?? 'unknown';
-        final command = result['command'] ?? '';
-        final exitCode = result['exit_code'] ?? 'unknown';
-        buffer.writeln('status=$status exit_code=$exitCode command=${command.isEmpty ? '(empty)' : command}');
-      }
+    for (final result in results.take(5)) {
+      buffer.writeln('status=' + (result['status'] ?? 'unknown').toString() +
+        ' command=' + (result['command'] ?? '').toString());
     }
     return buffer.toString();
   }
 
-  /// Check if the Termux server is reachable
   Future<bool> isServerRunning() async {
     try {
-      final response = await http
-          .get(Uri.parse('$_baseUrl/api/status'))
+      final response = await http.get(Uri.parse(_baseUrl + '/health'))
           .timeout(const Duration(seconds: 3));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        return data['online'] == true;
-      }
-      return false;
-    } catch (_) {
-      return false;
-    }
+      return response.statusCode == 200 && jsonDecode(response.body)['online'] == true;
+    } catch (_) { return false; }
   }
 
-  /// Execute a command in Termux and return the result.
-  ///
-  /// Returns a map with:
-  ///   - status: "SUCCESS" | "ERROR" | "blocked" | "error"
-  ///   - output: the command output
-  ///   - return_code: the exit code
   Future<Map<String, dynamic>> executeCommand(String command) async {
     final trimmed = command.trim();
-    if (trimmed.isEmpty) {
-      return {
-        'status': 'error',
-        'output': 'Comando vazio.',
-      };
-    }
-
+    if (trimmed.isEmpty) return {'status': 'error', 'output': 'Comando vazio.'};
     try {
-      final response = await http
-          .post(
-            Uri.parse('$_baseUrl/api/run'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'command': trimmed}),
-          )
-          .timeout(requestTimeout);
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        return {
-          'status': data['status'] ?? 'error',
-          'output': data['output'] ?? '',
-          'return_code': data['return_code'] ?? -1,
-          'command': trimmed,
-        };
-      } else {
-        return {
-          'status': 'error',
-          'output': 'Servidor retornou status ${response.statusCode}.',
-        };
+      await loadConfig();
+      if (_token.isEmpty) {
+        return {'status': 'error', 'output': 'Token do runtime Termux não configurado nas definições.'};
       }
+      final created = await http.post(Uri.parse(_baseUrl + '/api/jobs'),
+        headers: _headers, body: jsonEncode({'command': trimmed}))
+        .timeout(const Duration(seconds: 10));
+      if (created.statusCode != 202) {
+        return {'status': 'error', 'output': 'Não foi possível criar a tarefa (HTTP ' +
+          created.statusCode.toString() + '): ' + created.body};
+      }
+      final jobId = jsonDecode(created.body)['id']?.toString();
+      if (jobId == null || jobId.isEmpty) {
+        return {'status': 'error', 'output': 'O runtime não devolveu um identificador de tarefa.'};
+      }
+      final deadline = DateTime.now().add(requestTimeout);
+      while (DateTime.now().isBefore(deadline)) {
+        final response = await http.get(Uri.parse(_baseUrl + '/api/jobs/' + jobId),
+          headers: _headers).timeout(const Duration(seconds: 10));
+        if (response.statusCode != 200) {
+          return {'status': 'error', 'output': 'Erro ao consultar tarefa ' + jobId +
+            ': HTTP ' + response.statusCode.toString()};
+        }
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final state = data['status']?.toString() ?? 'unknown';
+        if (['completed', 'failed', 'cancelled', 'interrupted'].contains(state)) {
+          final parts = [data['stdout'] ?? '', data['stderr'] ?? '', data['error'] ?? '']
+              .map((v) => v.toString()).where((v) => v.trim().isNotEmpty);
+          return {
+            'status': state == 'completed' ? 'SUCCESS' : 'ERROR',
+            'output': parts.join('\n'),
+            'return_code': data['exit_code'] ?? -1,
+            'job_id': jobId,
+            'command': trimmed,
+          };
+        }
+        await Future.delayed(const Duration(seconds: 1));
+      }
+      return {'status': 'error', 'output': 'Timeout ao aguardar a tarefa ' + jobId +
+        '. A tarefa pode continuar no servidor.'};
     } on SocketException {
-      return {
-        'status': 'error',
-        'output':
-            'Servidor Termux nao esta acessivel. '
-            'Inicie o servidor no Termux: python ~/termux-comand-center/server.py',
-      };
+      return {'status': 'error', 'output': 'Servidor Termux não acessível em ' + _baseUrl + '.'};
     } on TimeoutException {
-      return {
-        'status': 'error',
-        'output': 'Timeout: o comando demorou mais de 60 segundos.',
-      };
+      return {'status': 'error', 'output': 'Timeout na comunicação com o runtime Termux.'};
     } catch (e) {
-      return {
-        'status': 'error',
-        'output': 'Erro de comunicacao: $e',
-      };
+      return {'status': 'error', 'output': 'Erro de comunicação: ' + e.toString()};
     }
   }
 
-  /// Get server status and stats
   Future<Map<String, dynamic>> getServerStatus() async {
     try {
-      final response = await http
-          .get(Uri.parse('$_baseUrl/api/status'))
+      final response = await http.get(Uri.parse(_baseUrl + '/health'))
           .timeout(const Duration(seconds: 3));
-      if (response.statusCode == 200) {
-        return jsonDecode(response.body);
-      }
+      if (response.statusCode == 200) return jsonDecode(response.body);
       return {'online': false};
-    } catch (_) {
-      return {'online': false};
-    }
+    } catch (_) { return {'online': false}; }
   }
 
-  /// Get command history from the server
   Future<List<Map<String, dynamic>>> getHistory() async {
     try {
-      final response = await http
-          .get(Uri.parse('$_baseUrl/api/history'))
+      await loadConfig();
+      final response = await http.get(Uri.parse(_baseUrl + '/api/jobs'), headers: _headers)
           .timeout(const Duration(seconds: 5));
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         if (data is List) {
-          return data
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
+          return data.map((e) {
+            final row = Map<String, dynamic>.from(e);
+            final parts = [row['stdout'] ?? '', row['stderr'] ?? '', row['error'] ?? '']
+                .map((v) => v.toString()).where((v) => v.trim().isNotEmpty);
+            return {...row, 'command': row['command'] ?? '', 'output': parts.join('\n'),
+              'timestamp': row['created_at'] ?? '', 'return_code': row['exit_code'] ?? -1};
+          }).toList();
         }
       }
       return [];
-    } catch (_) {
-      return [];
-    }
+    } catch (_) { return []; }
   }
 
-  /// Clear command history on the server
-  Future<bool> clearHistory() async {
-    try {
-      final response = await http
-          .delete(Uri.parse('$_baseUrl/api/history'))
-          .timeout(const Duration(seconds: 5));
-      return response.statusCode == 200;
-    } catch (_) {
-      return false;
-    }
-  }
+  Future<bool> clearHistory() async => false;
 
-  /// Called by TaskExecutor to get Termux context for the AI agent.
-  /// Provides server status and recent command history.
   Future<String> getAgentContextSummary() async {
-    final running = await isServerRunning();
-    if (!running) {
-      return 'TERMUX SERVER: offline. Commands cannot be executed.';
-    }
-
-    final status = await getServerStatus();
-    final stats = status['stats'] ?? {};
+    if (!await isServerRunning()) return 'TERMUX RUNTIME: offline. Inicie o agent_runtime.py no Termux.';
     final history = await getHistory();
-
-    final buffer = StringBuffer();
-    buffer.writeln('TERMUX SERVER: online (port $serverPort)');
-    buffer.writeln(
-      'STATS: ${stats['total'] ?? 0} total, '
-      '${stats['success'] ?? 0} success, '
-      '${stats['blocked'] ?? 0} blocked',
-    );
-
+    final buffer = StringBuffer('TERMUX RUNTIME: online (SQLite + job queue, port ' +
+      serverPort.toString() + ')');
     if (history.isNotEmpty) {
-      buffer.writeln('RECENT COMMANDS (com output completo):');
+      buffer.writeln('\nRECENT JOBS:');
       for (final entry in history.take(5)) {
-        final status = entry['status'] ?? 'unknown';
-        final cmd = entry['command'] ?? '';
-        final ts = entry['timestamp'] ?? '';
-        final out = entry['output'] ?? '';
-        buffer.writeln('[$status] $cmd ($ts)');
-        final outputStr = out.toString().trim();
-        if (outputStr.isNotEmpty) {
-          buffer.writeln('  OUTPUT:\n  ${outputStr.split('\n').join('\n  ')}');
-        } else {
-          buffer.writeln('  OUTPUT: (sem saída)');
-        }
+        buffer.writeln('[' + (entry['status'] ?? 'unknown').toString() + '] ' +
+          (entry['command'] ?? '').toString());
+        final output = entry['output'].toString().trim();
+        if (output.isNotEmpty) buffer.writeln(output);
       }
-    } else {
-      buffer.writeln('RECENT COMMANDS: none');
     }
-
     return buffer.toString();
   }
 }
