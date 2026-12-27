@@ -281,6 +281,10 @@ class ActionHandler {
 
         case 'execute_task':
           final goal = action.params['goal'] as String? ?? action.response;
+          final requestedMode = (action.params['mode'] ?? 'auto').toString().toLowerCase();
+          if (!['auto', 'commands', 'ui'].contains(requestedMode)) {
+            throw ArgumentError('Modo de execução inválido: $requestedMode');
+          }
           if (aiService == null) {
             result = 'AI service not available for task execution.';
             break;
@@ -290,7 +294,15 @@ class ActionHandler {
             traceId: traceId,
             runner: (taskGoal, report, isCancellationRequested) async {
               final accessibilityOn = await _screenAutomation.isServiceRunning();
-              if (accessibilityOn) {
+              // Shell/package/script/system tasks belong to the command runtime.
+              // Accessibility availability must never silently reroute them into
+              // the screen automation executor.
+              final useUiExecutor = requestedMode == 'ui' ||
+                  (requestedMode == 'auto' && accessibilityOn);
+              if (useUiExecutor) {
+                if (!accessibilityOn) {
+                  throw StateError('A tarefa exige controlo do ecrã, mas o serviço de acessibilidade está desligado.');
+                }
                 final executor = TaskExecutor(
                   aiService: aiService,
                   screenService: _screenAutomation,
