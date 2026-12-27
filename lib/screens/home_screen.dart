@@ -529,7 +529,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _sendMessage(String text) async {
     if (text.trim().isEmpty) return;
-    unawaited(DiagnosticLogger.instance.log('UI', 'CHAT_SEND_TAPPED', details: {'characters': text.trim().length}));
+    final traceId = 'trace_${DateTime.now().microsecondsSinceEpoch}';
+    unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'TASK_SENT_BY_USER',
+      traceId: traceId, status: 'SENT',
+      details: {'task': text.trim().length > 1000 ? text.trim().substring(0, 1000) : text.trim()}));
+    unawaited(DiagnosticLogger.instance.log('UI', 'CHAT_SEND_TAPPED',
+      traceId: traceId, details: {'characters': text.trim().length}));
 
     // Visão automática: se o usuário pergunta o que a IA vê, captura a tela
     // e injeta a descrição visual no contexto ANTES de enviar ao LLM.
@@ -572,9 +577,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? '${text.trim()}\n\n[Contexto visual do ecrã agora]: $visionContext'
           : text.trim();
 
+      unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'TASK_DELIVERED_TO_AI',
+        traceId: traceId, status: 'SENT', details: {'input_characters': promptText.length}));
       if (mounted) {
         setState(() => _activityStatus = 'A receber resposta da IA...');
       }
+      final aiRequestStartedAt = DateTime.now();
       final stream = _aiService
           .sendMessageStream(promptText)
           .timeout(
@@ -603,6 +611,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
       await _saveSession();
+      unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_RESPONSE_RECEIVED',
+        traceId: traceId, status: 'RECEIVED',
+        durationMs: DateTime.now().difference(aiRequestStartedAt).inMilliseconds,
+        details: {'response_characters': accumulated.length,
+          'response_preview': accumulated.length > 1200 ? accumulated.substring(0, 1200) : accumulated}));
       if (mounted) {
         setState(() => _activityStatus = 'A interpretar a resposta...');
       }
@@ -611,6 +624,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final action = _aiService.parseAction(accumulated);
 
       if (action != null) {
+        unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_ACTION_PARSED',
+          traceId: traceId, status: 'SUCCESS', details: {'action': action.action}));
         // Extract the AI's conversational text (everything outside the {...})
         // and show it in the chat — the user sees the explanation AND the execution.
         final jsonStart = accumulated.indexOf('{');
@@ -632,9 +647,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await _showTaskProgressOverlay('Starting: ${text.trim()}');
 
         // Execute the action (pass aiService for multi-step tasks)
+        unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'TASK_DISPATCHED_TO_EXECUTOR',
+          traceId: traceId, status: 'DISPATCHED', details: {'action': action.action}));
         final result = await _actionHandler.execute(
           action,
           aiService: _aiService,
+          traceId: traceId,
           onProgress: (msg) {
             developer.log('Task progress: $msg', name: 'PrivateAgent');
             _sendOverlayEvent('OVERLAY_PROGRESS', msg);
@@ -642,6 +660,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           },
         );
 
+        unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'EXECUTION_RESULT_RETURNED_TO_CHAT',
+          traceId: traceId, status: result.success ? 'SUCCESS' : 'FAILED',
+          details: {'action': action.action, 'result_characters': (result.details ?? '').length,
+            'result_preview': (result.details ?? '').length > 1200 ? result.details!.substring(0, 1200) : (result.details ?? '')}));
         setState(() {
           _messages.add(
             ChatMessage(
@@ -676,7 +698,17 @@ Responde ao utilizador em português natural, sem símbolos nem emojis, com um r
 - Se falhou, explica o motivo e sugere correção
 Escreve SEMPRE o relatório com acentuação e cedilhas corretas (ex.: ação, execução, conclusão, não, já, você).
 Não uses JSON. Responde apenas texto.''';
+          unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'EXECUTION_RESULT_SENT_TO_AI_FOR_ANALYSIS',
+            traceId: traceId, status: 'SENT',
+            details: {'success': result.success, 'result_characters': (result.details ?? '').length,
+              'result_preview': (result.details ?? '').length > 1200 ? result.details!.substring(0, 1200) : (result.details ?? '')}));
+          final reportStartedAt = DateTime.now();
           final report = await _aiService.sendMessage(reportPrompt);
+          unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_ANALYSIS_RESPONSE_RECEIVED',
+            traceId: traceId, status: report.trim().isNotEmpty ? 'RECEIVED' : 'EMPTY',
+            durationMs: DateTime.now().difference(reportStartedAt).inMilliseconds,
+            details: {'report_characters': report.trim().length,
+              'report_preview': report.trim().length > 1500 ? report.trim().substring(0, 1500) : report.trim()}));
           if (mounted && report.trim().isNotEmpty) {
             setState(() {
               _messages.add(
@@ -684,11 +716,15 @@ Não uses JSON. Responde apenas texto.''';
               );
             });
             _scrollToBottom();
+            unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'PERSONALIZED_REPORT_RENDERED_IN_CHAT',
+              traceId: traceId, status: 'SUCCESS', details: {'message_characters': report.trim().length}));
             await _liveVoiceService.speakText(
               SpeechFriendly.toSpeechFriendly(report.trim()),
             );
           }
         } catch (e) {
+          unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_RESULT_ANALYSIS_FAILED',
+            traceId: traceId, level: 'ERROR', status: 'FAILED', details: {'error': e.toString()}));
           developer.log('Relatório falhou: $e', name: 'PrivateAgent');
         }
 
@@ -709,6 +745,8 @@ Não uses JSON. Responde apenas texto.''';
         }
         await _saveSession();
       } else {
+        unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_TEXT_RESPONSE_RENDERED',
+          traceId: traceId, status: 'SUCCESS', details: {'response_characters': accumulated.length}));
         if (AutopilotService.instance.enabled) {
           final candidateText = accumulated.trim();
           if (BrainSupervisorService.shouldTriggerNextDirective(candidateText)) {
