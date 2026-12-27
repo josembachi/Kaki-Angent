@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,6 +8,7 @@ import 'dart:developer';
 import 'config/feature_flags.dart';
 import 'services/ai_service.dart';
 import 'services/agent_task_database.dart';
+import 'services/diagnostic_logger.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'overlay_main.dart';
@@ -76,6 +79,20 @@ void Function(String task)? onOverlayTask;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    unawaited(DiagnosticLogger.instance.log('FLUTTER_FRAMEWORK', 'UNCAUGHT_FLUTTER_ERROR',
+      level: 'ERROR', status: 'FAILED', details: {
+        'exception': details.exceptionAsString(),
+        'library': details.library ?? 'unknown',
+      }));
+  };
+  ui.PlatformDispatcher.instance.onError = (error, stack) {
+    unawaited(DiagnosticLogger.instance.log('DART_RUNTIME', 'UNCAUGHT_ASYNC_ERROR',
+      level: 'ERROR', status: 'FAILED', details: {'error': error.toString()}));
+    return false;
+  };
+  unawaited(DiagnosticLogger.instance.log('APP', 'APP_STARTING'));
 
   if (FeatureFlags.floatingOverlayEnabled) {
     FlutterOverlayWindow.overlayListener.listen((event) {
