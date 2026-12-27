@@ -385,8 +385,8 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
     }
 
     private fun startRecognitionCallkit() {
-        // Reconhecimento sem notificação da app, para chamada CallKit
-        if (!isCallkitListen) return
+        // Reconhecimento sem notificação da app, para chamada CallKit.
+        if (!isCallkitListen || isSpeaking || isMuted) return
         if (speechRecognizer == null) {
             setupSpeechRecognizer()
             if (speechRecognizer == null) return
@@ -434,8 +434,8 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
         ttsMuted = muted
         if (muted && isSpeaking) {
             tts?.stop()
-            isSpeaking = false
             publishEvent(mapOf("event" to "speaking_finished"))
+            resumeRecognitionAfterSpeech()
         }
         updateNotification(if (ttsMuted) "AI responses muted" else "AI voice on")
         publishEvent(mapOf("event" to "output_muted_changed", "muted" to ttsMuted))
@@ -443,8 +443,9 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
 
     private fun interruptResponse() {
         stopSpeaking()
-        updateNotification("Response interrupted")
         publishEvent(mapOf("event" to "speaking_finished"))
+        resumeRecognitionAfterSpeech()
+        updateNotification("Response interrupted")
     }
 
     private fun startRecognition() {
@@ -572,7 +573,17 @@ class LiveVoiceService : Service(), TextToSpeech.OnInitListener, RecognitionList
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0.7f)
             putFloat(TextToSpeech.Engine.KEY_PARAM_PAN, 0f)
         }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "live_voice_response")
+        val speakResult = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "live_voice_response")
+        if (speakResult == TextToSpeech.ERROR) {
+            Log.e("LiveVoiceService", "TextToSpeech rejected the utterance")
+            publishEvent(mapOf("event" to "speech_error", "code" to "tts_start_failed"))
+            publishEvent(mapOf("event" to "speaking_finished"))
+            if (VoiceMicrophoneConfigBridge.isEnabled(applicationContext)) {
+                VoiceMicrophoneConfigBridge.setOwner(applicationContext, MicrophoneOwner.none.name)
+            }
+            resumeRecognitionAfterSpeech()
+            return
+        }
         // Volume de media moderado (70%) durante a fala da IA (não mexe em ringtone/alarme)
         try {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
