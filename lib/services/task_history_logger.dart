@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:path_provider/path_provider.dart';
+import 'package:path_provider/path_provider.dart';\nimport 'diagnostic_logger.dart';
 
 class TaskHistoryLogger {
   static Future<Directory> get _fallbackDirectory async {
