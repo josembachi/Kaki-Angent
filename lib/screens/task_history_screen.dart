@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../main.dart';
 import '../services/task_history_logger.dart';
-import '../services/agent_task_database.dart';\nimport '../services/diagnostic_logger.dart';
+import '../services/agent_task_database.dart';
+import '../services/diagnostic_logger.dart';
 
 class TaskHistoryScreen extends StatefulWidget {
   const TaskHistoryScreen({super.key});
