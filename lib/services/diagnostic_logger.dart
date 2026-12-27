@@ -77,14 +77,25 @@ class DiagnosticLogger {
     await file.writeAsString(output.isEmpty ? '' : '$output\n', flush: true);
   }
 
-  Future<List<Map<String, dynamic>>> read({int limit = 250}) async {
+  Future<List<Map<String, dynamic>>> read({int limit = 250, String? traceId, String? module, bool failuresOnly = false}) async {
     await _queue;
     try {
       final file = await _file;
       if (!await file.exists()) return [];
       final lines = await file.readAsLines();
-      return lines.where((line) => line.trim().isNotEmpty).toList()
-        .reversed.take(limit).map((line) => jsonDecode(line) as Map<String, dynamic>).toList();
+      final records = lines.where((line) => line.trim().isNotEmpty).toList()
+        .reversed.map((line) => jsonDecode(line) as Map<String, dynamic>);
+      return records.where((record) {
+        if (traceId != null && traceId.isNotEmpty && record['trace_id'] != traceId) return false;
+        if (module != null && module.isNotEmpty &&
+            (record['module'] ?? '').toString().toLowerCase() != module.toLowerCase()) return false;
+        if (failuresOnly) {
+          final level = (record['level'] ?? '').toString().toUpperCase();
+          final status = (record['status'] ?? '').toString().toUpperCase();
+          if (level != 'ERROR' && !['FAILED', 'ERROR', 'EXIT_CODE_NONZERO', 'INTERRUPTED', 'CANCELLED'].contains(status)) return false;
+        }
+        return true;
+      }).take(limit.clamp(1, 500)).toList();
     } catch (_) { return []; }
   }
 
