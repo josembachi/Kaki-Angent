@@ -121,6 +121,7 @@ class TaskHistoryLogger {
         'timestamp': DateTime.now().toIso8601String(),
       };
       await _appendBounded(file, data, maxBytes: 1024 * 1024, maxLines: 100);
+      await DiagnosticLogger.instance.log('BACKGROUND_AUTOMATION', 'EXECUTION_ERROR_RECORDED', level: 'ERROR', status: 'FAILED', details: {'step': stepId, 'summary': summary, 'package': packageName ?? 'unknown'});
     } catch (e) {
       print('Failed to write background error log: $e');
     }
