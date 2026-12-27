@@ -2326,6 +2326,9 @@ emojis, correct accents. If everything went well, reply exactly: OK
                   Expanded(
                     child: TextField(
                       controller: _textController,
+                      minLines: 1,
+                      maxLines: 4,
+                      keyboardType: TextInputType.multiline,
                       style: const TextStyle(fontSize: 14),
                       decoration: InputDecoration(
                         hintText: _isListening
