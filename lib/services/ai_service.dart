@@ -302,7 +302,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       return cleaned;
     }
 
-    return 'A IA não devolveu conteúdo visível nesta resposta. A aplicação está a tentar novamente sem transmissão em tempo real.';
+    return 'A IA não devolveu conteúdo visível nesta resposta; não existe relatório final confirmado. A aplicação deve tentar novamente sem transmissão em tempo real.';
   }
 
   void clearHistory() {
