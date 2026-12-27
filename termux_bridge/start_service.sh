@@ -5,9 +5,7 @@ AGENT_DIR="${AGENT_HOME:-$HOME/.kali-agent}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$AGENT_DIR"
 
-if [[ ! -f "$AGENT_DIR/agent_runtime.py" ]]; then
-  cp "$SCRIPT_DIR/agent_runtime.py" "$AGENT_DIR/agent_runtime.py"
-fi
+cp "$SCRIPT_DIR/agent_runtime.py" "$AGENT_DIR/agent_runtime.py"
 
 if [[ -z "${KALI_SERVER_TOKEN:-}" ]]; then
   echo "Erro: define KALI_SERVER_TOKEN antes de iniciar."
