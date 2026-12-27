@@ -71,13 +71,13 @@ class AgentTaskDatabase {
       (await database).query('agent_task_events', where: 'task_id = ?', whereArgs: [taskId],
         orderBy: 'id ASC', limit: limit);
 
-  /// Mark interrupted work for inspection. Never replay a possibly non-idempotent
+  /// Mark unfinished work for inspection. Never replay a possibly non-idempotent
   /// command automatically after process death.
   Future<int> recoverInterruptedTasks() async => (await database).update('agent_tasks', {
     'status': 'interrupted',
     'updated_at': DateTime.now().toUtc().toIso8601String(),
     'error': 'Processo terminou antes de a tarefa confirmar a conclusão.',
-  }, where: "status IN ('running', 'waiting')");
+  }, where: "status IN ('queued', 'running', 'waiting')");
 
   Future<void> close() async {
     final db = _database;
