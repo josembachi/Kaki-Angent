@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'diagnostic_logger.dart';
 
 /// Service that communicates with the Kali Linux Background Server
 /// running on the user's PC (same WiFi network) via HTTP.
@@ -89,6 +90,8 @@ class KaliBridgeService {
   ///   - return_code: the exit code
   Future<Map<String, dynamic>> executeCommand(String command) async {
     final trimmed = command.trim();
+    final startedAt = DateTime.now();
+    unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_REQUESTED', details: {'command_length': trimmed.length}));
     if (trimmed.isEmpty) {
       return {'status': 'error', 'output': 'Comando vazio.'};
     }
@@ -107,6 +110,10 @@ class KaliBridgeService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_FINISHED',
+          status: (data['status'] ?? 'UNKNOWN').toString().toUpperCase(),
+          durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+          details: {'return_code': data['return_code']}));
         return {
           'status': data['status'] ?? 'error',
           'output': data['output'] ?? '',
@@ -126,7 +133,8 @@ class KaliBridgeService {
           'output': 'Servidor Kali retornou status ${response.statusCode}.',
         };
       }
-    } on SocketException {
+    } on SocketException catch (error) {
+      unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_NETWORK_ERROR', level: 'ERROR', status: 'FAILED', durationMs: DateTime.now().difference(startedAt).inMilliseconds, details: {'error': error.message}));
       return {
         'status': 'error',
         'output':
