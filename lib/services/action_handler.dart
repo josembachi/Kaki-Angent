@@ -183,14 +183,15 @@ class ActionHandler {
             }
           }
           final tStatus = termuxResult['status']?.toString() ?? 'error';
-          actionSucceeded = ['success', 'completed'].contains(tStatus.toLowerCase());
+          final tExitCode = (termuxResult['return_code'] as num?)?.toInt();
+          actionSucceeded = ['success', 'completed'].contains(tStatus.toLowerCase()) && (tExitCode == null || tExitCode == 0);
           final tOutput = termuxResult['output']?.toString() ?? '';
-          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'TERMUX_RESULT_RECEIVED_BY_APP', traceId: traceId, status: tStatus.toUpperCase(), details: {'output_characters': tOutput.length, 'output_preview': tOutput.length > 1200 ? tOutput.substring(0, 1200) : tOutput, 'return_code': termuxResult['return_code']}));
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'TERMUX_RESULT_RECEIVED_BY_APP', traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', details: {'output_characters': tOutput.length, 'output_preview': tOutput.length > 1200 ? tOutput.substring(0, 1200) : tOutput, 'return_code': termuxResult['return_code']}));
           terminal.logOutput(TerminalTarget.termux, tOutput, traceId: traceId);
           terminal.logResult(
             TerminalTarget.termux,
             traceId: traceId,
-            status: tStatus,
+            status: actionSucceeded ? tStatus : 'ERROR',
             returnCode: (termuxResult['return_code'] as num?)?.toInt(),
           );
           CommandMemoryService.instance.logStep(
@@ -210,14 +211,15 @@ class ActionHandler {
           terminal.logCmd(TerminalTarget.kali, kaliCommand, traceId: traceId);
           final kaliResult = await _kaliBridge.executeCommand(kaliCommand, traceId: traceId);
           final kStatus = kaliResult['status']?.toString() ?? 'error';
-          actionSucceeded = ['success', 'completed'].contains(kStatus.toLowerCase());
+          final kExitCode = (kaliResult['return_code'] as num?)?.toInt();
+          actionSucceeded = ['success', 'completed'].contains(kStatus.toLowerCase()) && (kExitCode == null || kExitCode == 0);
           final kOutput = kaliResult['output']?.toString() ?? '';
-          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'KALI_RESULT_RECEIVED_BY_APP', traceId: traceId, status: kStatus.toUpperCase(), details: {'output_characters': kOutput.length, 'output_preview': kOutput.length > 1200 ? kOutput.substring(0, 1200) : kOutput, 'return_code': kaliResult['return_code']}));
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'KALI_RESULT_RECEIVED_BY_APP', traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', details: {'output_characters': kOutput.length, 'output_preview': kOutput.length > 1200 ? kOutput.substring(0, 1200) : kOutput, 'return_code': kaliResult['return_code']}));
           terminal.logOutput(TerminalTarget.kali, kOutput, traceId: traceId);
           terminal.logResult(
             TerminalTarget.kali,
             traceId: traceId,
-            status: kStatus,
+            status: actionSucceeded ? kStatus : 'ERROR',
             returnCode: (kaliResult['return_code'] as num?)?.toInt(),
           );
           CommandMemoryService.instance.logStep(
@@ -407,7 +409,6 @@ class ActionHandler {
 
       onProgress?.call('Ação concluída: ${action.action.replaceAll('_', ' ')}');
       unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
-      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: 'SUCCESS', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
       unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_COMPLETED',
         traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
         details: {'action': action.action}));
