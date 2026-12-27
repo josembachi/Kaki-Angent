@@ -399,12 +399,14 @@ class ActionHandler {
           break;
 
         case 'inspect_diagnostic_trace':
-          var requestedTrace = action.params['trace_id']?.toString() ?? traceId ?? '';
+          var requestedTrace = action.params['trace_id']?.toString() ?? '';
           if (requestedTrace.isEmpty) {
-            final recent = await DiagnosticLogger.instance.read(limit: 100);
+            final recent = await DiagnosticLogger.instance.read(limit: 250);
             requestedTrace = recent.cast<Map<String, dynamic>?>()
-                .firstWhere((record) => (record?['trace_id'] ?? '').toString().isNotEmpty,
-                    orElse: () => null)?['trace_id']?.toString() ?? '';
+                .firstWhere((record) {
+                  final candidate = (record?['trace_id'] ?? '').toString();
+                  return candidate.isNotEmpty && candidate != traceId;
+                }, orElse: () => null)?['trace_id']?.toString() ?? '';
           }
           if (requestedTrace.isEmpty || requestedTrace.length > 160) {
             actionSucceeded = false;
