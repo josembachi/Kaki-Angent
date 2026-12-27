@@ -214,6 +214,48 @@ async def websocket_events(request: web.Request):
 async def health(_request: web.Request):
     return web.json_response({"online": True, "runtime": "Kali Agent", "database": str(DB_PATH)})
 
+async def api_status(_request: web.Request):
+    with connect_db() as db:
+        total = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        success = db.execute("SELECT COUNT(*) FROM jobs WHERE status='completed'").fetchone()[0]
+        failed = db.execute("SELECT COUNT(*) FROM jobs WHERE status='failed'").fetchone()[0]
+        running = db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+    import platform
+    return web.json_response({"online": True, "os": platform.system(),
+        "stats": {"total": total, "success": success, "failed": failed, "running": running}})
+
+async def api_history(request: web.Request):
+    with connect_db() as db:
+        rows = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100").fetchall()
+    return web.json_response([{"command": r["command"], "status": r["status"],
+        "output": r["stdout"], "error": r["stderr"] or r["error"] or "",
+        "return_code": r["exit_code"], "timestamp": r["created_at"]} for r in rows])
+
+async def clear_api_history(_request: web.Request):
+    with connect_db() as db:
+        db.execute("DELETE FROM events")
+        db.execute("DELETE FROM jobs WHERE status NOT IN ('running','queued')")
+    return web.json_response({"success": True})
+
+async def api_run(request: web.Request):
+    created = await create_job(request)
+    job_id = json.loads(created.text)["id"]
+    deadline = time.monotonic() + COMMAND_TIMEOUT + 10
+    while time.monotonic() < deadline:
+        with connect_db() as db:
+            row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if row and row["status"] in ("completed", "failed", "cancelled", "interrupted"):
+            return web.json_response({
+                "status": "SUCCESS" if row["status"] == "completed" else "ERROR",
+                "output": (row["stdout"] or "") + (("\\n" + row["stderr"]) if row["stderr"] else ""),
+                "return_code": row["exit_code"] if row["exit_code"] is not None else -1,
+                "job_id": job_id,
+            })
+        await asyncio.sleep(0.5)
+    return web.json_response({"status": "running", "output": "Tarefa continua em background.",
+        "return_code": -1, "job_id": job_id}, status=202)
+
+
 async def on_startup(app: web.Application):
     init_db()
     # Restore queued jobs left in SQLite before the previous process stopped.
@@ -239,6 +281,10 @@ def create_app():
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     app.router.add_get("/health", health)
+    app.router.add_get("/api/status", api_status)
+    app.router.add_get("/api/history", api_history)
+    app.router.add_delete("/api/history", clear_api_history)
+    app.router.add_post("/api/run", api_run)
     app.router.add_post("/api/jobs", create_job)
     app.router.add_post("/api/tasks", create_job)
     app.router.add_get("/api/jobs", list_jobs)
