@@ -85,10 +85,10 @@ class AgentJobManager {
         unawaited(_report(id, message, progress: progress));
       }, () => cancel.isCompleted);
       final row = await _database.getTask(id);
-      final wasCancelled = cancel.isCompleted || row?['cancel_requested'] == 1;
+      final wasCancelled = cancel.isCompleted || (row != null && row['cancel_requested'] == 1);
       final now = DateTime.now().toUtc().toIso8601String();
       await _database.updateTask(id, {'status': wasCancelled ? 'cancelled' : 'completed',
-        'result': result, 'progress': wasCancelled ? row?['progress'] ?? 0 : 1.0,
+        'result': result, 'progress': wasCancelled ? (row == null ? 0 : row['progress'] ?? 0) : 1.0,
         'updated_at': now, 'finished_at': now});
       await _emit(id, wasCancelled ? 'cancelled' : 'completed',
         wasCancelled ? 'Tarefa cancelada.' : 'Tarefa concluída.');
