@@ -88,10 +88,10 @@ class KaliBridgeService {
   ///   - status: "SUCCESS" | "ERROR" | "blocked" | "error"
   ///   - output: the command output
   ///   - return_code: the exit code
-  Future<Map<String, dynamic>> executeCommand(String command) async {
+  Future<Map<String, dynamic>> executeCommand(String command, {String? traceId}) async {
     final trimmed = command.trim();
     final startedAt = DateTime.now();
-    unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_REQUESTED', details: {'command_length': trimmed.length}));
+    unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_REQUESTED', traceId: traceId, status: 'SENT', details: {'command': trimmed.length > 1000 ? trimmed.substring(0, 1000) : trimmed}));
     if (trimmed.isEmpty) {
       return {'status': 'error', 'output': 'Comando vazio.'};
     }
@@ -110,10 +110,10 @@ class KaliBridgeService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_FINISHED',
-          status: (data['status'] ?? 'UNKNOWN').toString().toUpperCase(),
+        unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_RESPONSE_RECEIVED',
+          traceId: traceId, status: (data['status'] ?? 'UNKNOWN').toString().toUpperCase(),
           durationMs: DateTime.now().difference(startedAt).inMilliseconds,
-          details: {'return_code': data['return_code']}));
+          details: {'return_code': data['return_code'], 'output_characters': (data['output'] ?? '').toString().length, 'output_preview': (data['output'] ?? '').toString().length > 1200 ? (data['output'] ?? '').toString().substring(0, 1200) : (data['output'] ?? '').toString()}));
         return {
           'status': data['status'] ?? 'error',
           'output': data['output'] ?? '',
