@@ -1,111 +1,69 @@
-# Termux Bridge for PrivateAgent
+# Kali Agent Runtime (Termux / Kali Linux)
 
-Esta pasta contém um conjunto mínimo e funcional para ligar a app ao Termux e registrar todas as ações em segundo plano.
+Runtime persistente para tarefas em background, com SQLite, API HTTP e eventos WebSocket.
 
-## Objetivo
+## Requisitos
 
-- a app ou o agente envia comandos para uma fila
-- o Termux executa esses comandos em background
-- cada comando é registrado com timestamp, saída, código de erro e estado
-- o resultado pode ser lido depois por outra parte da app ou por um script de inspeção
+- Python 3.10+
+- `aiohttp` (`python -m pip install aiohttp`)
+- Token de autenticação definido por variável de ambiente.
 
-## Estrutura
+## Instalação no Termux
 
-- `termux_agent_service.py` — serviço principal em background
-- `termux_queue.py` — envia comandos para a fila
-- `termux_log_viewer.py` — lê os logs e imprime o histórico
-- `start_service.sh` — launcher para iniciar o serviço
-
-## Como usar no Termux
-
-1. Abra o Termux
-2. Cole o conteúdo desta pasta no diretório do Termux, por exemplo:
+A partir da raiz do repositório:
 
 ```bash
-mkdir -p ~/.agent
-cd ~/.agent
-# copie os ficheiros aqui
+mkdir -p "$HOME/.kali-agent"
+cp termux_bridge/agent_runtime.py "$HOME/.kali-agent/"
+export KALI_SERVER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+bash termux_bridge/start_service.sh
 ```
 
-3. Inicie o serviço:
+O token deve ser configurado também no cliente. Não o coloques no repositório nem em logs.
+
+Por omissão, o serviço escuta apenas em `127.0.0.1:8765`. Para acesso remoto, configura explicitamente `AGENT_BIND_HOST` numa rede de confiança e usa um túnel TLS. Não exponhas directamente a porta à Internet.
+
+## API
+
+Todas as rotas, excepto `GET /health`, exigem o cabeçalho `X-Auth-Token`.
+
+| Método | Rota | Função |
+|---|---|---|
+| `POST` | `/api/jobs` | Criar tarefa em background |
+| `GET` | `/api/jobs` | Listar tarefas |
+| `GET` | `/api/jobs/{id}` | Consultar tarefa |
+| `POST` | `/api/jobs/{id}/cancel` | Pedir cancelamento |
+| `GET` | `/api/jobs/{id}/events` | Consultar histórico de eventos |
+| `GET` | `/ws/events` | Eventos em tempo real por WebSocket |
+| `GET` | `/health` | Estado básico do runtime |
+
+Exemplo de criação:
 
 ```bash
-bash start_service.sh
+curl -X POST http://127.0.0.1:8765/api/jobs \
+  -H "X-Auth-Token: $KALI_SERVER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"command":"python --version"}'
 ```
 
-4. Envie um comando para a fila:
+A resposta contém um `id`. Consulta o estado com `GET /api/jobs/{id}` ou acompanha os eventos em `/ws/events`.
 
-```bash
-python termux_queue.py "echo 'hello from agent'"
-```
+## Persistência e recuperação
 
-5. Verifique o registo:
+- A fila e os resultados ficam em `~/.kali-agent/runtime.sqlite3`.
+- WAL e `busy_timeout` estão activos.
+- Tarefas ainda na fila são recuperadas e retomadas quando o servidor reinicia.
+- Tarefas que estavam a executar são marcadas como `interrupted`. Não são repetidas automaticamente, porque um comando pode ter produzido efeitos antes da interrupção.
+- Os eventos ficam persistidos e podem ser consultados depois de uma reconexão WebSocket.
 
-```bash
-python termux_log_viewer.py
-```
+## Limites configuráveis
 
-## Formato dos logs
+- `AGENT_BIND_HOST`: por omissão `127.0.0.1`.
+- `AGENT_PORT`: por omissão `8765`.
+- `AGENT_COMMAND_TIMEOUT`: por omissão 1800 segundos.
+- `AGENT_MAX_OUTPUT`: limite de saída guardada.
+- `AGENT_WORKERS`: 1 a 8 trabalhadores.
 
-Os logs são guardados em:
+## Nota de integração
 
-- `~/.agent/logs/commands.jsonl`
-- `~/.agent/logs/activity.log`
-- `~/.agent/results/`
-
-Cada entrada contém:
-
-- timestamp
-- comando executado
-- PID
-- estado (success/failure)
-- stdout
-- stderr
-- exit_code
-
-## Como a app pode acionar o Termux
-
-A forma mais simples e segura sem root é usar um diretório partilhado por armazenamento externo e a app escrever na fila via ADB ou via um ficheiro de troca.
-
-Exemplo de filas:
-
-- `/sdcard/PrivateAgent/termux_queue`
-- ou `/sdcard/Android/data/com.termux/files/home/.agent/queue`
-
-Se a app estiver em execução no mesmo dispositivo, a forma melhor é:
-
-- a app escreve o comando em um ficheiro de fila acessível
-- o serviço Termux lê esse ficheiro em loop
-- o resultado é guardado em ficheiros de log para leitura posterior
-
-## Exemplo de ADB
-
-```bash
-adb shell "mkdir -p /sdcard/PrivateAgent/termux_queue && echo 'echo hello from adb' > /sdcard/PrivateAgent/termux_queue/cmd_1.txt"
-```
-
-A partir do serviço Termux, a fila pode ser sincronizada com o diretório local.
-
-## Agent Runtime no Termux
-
-O servidor compatível em `~/termux-comand-center/server.py` expõe também:
-
-- `POST /api/tasks` - cria e inicia uma tarefa controlada
-- `GET /api/tasks` e `GET /api/tasks/<id>` - consulta tarefas
-- `POST /api/tasks/<id>/cancel` - cancela a tarefa e os jobs associados
-- `POST /api/tasks/<id>/approve` - aprova ou rejeita uma operação sensível
-- `POST /api/jobs` - inicia uma operação em background
-- `GET /api/jobs/<id>` - consulta um job
-- `POST /api/jobs/<id>/cancel` - cancela um job e o seu grupo de processos
-- `GET /api/events` - recebe eventos por SSE
-- `POST /api/execute` - executa uma operação compatível e estruturada
-
-## Importante
-
-- esta integração foi desenhada para execução em background em Termux
-- o comando é executado no ambiente do Termux e não fora dele
-- os logs ficam persistentes e ficam disponíveis para análise
-
----
-
-Se quiser, mais tarde posso transformar isto num bridge completo com a app Flutter, enviando comandos pela app e lendo o resultado via canal nativo ou ADB.
+Este runtime fornece a infraestrutura do servidor. A integração dos serviços Flutter (`AgentJobManager`, `AgentTaskDatabase` e `AgentRealtimeChannel`) com os ecrãs e com os bridges existentes é uma etapa separada e tem de ser validada no Android real.
