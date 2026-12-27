@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'diagnostic_logger.dart';
 import '../models/agent_action.dart';
 import '../models/chat_message.dart';
@@ -376,6 +377,55 @@ class ActionHandler {
 
         case 'stop_location_tracking':
           result = await LocationAgentService.instance.stopTracking();
+          break;
+
+        // ─── Read-only diagnostic tools for the AI ───────────────────
+        case 'read_diagnostic_logs':
+          final logLimit = ((action.params['limit'] as num?)?.toInt() ?? 100).clamp(1, 250);
+          final logModule = action.params['module']?.toString();
+          final requestedTrace = action.params['trace_id']?.toString();
+          final onlyFailures = action.params['failures_only'] == true;
+          final diagnosticRecords = await DiagnosticLogger.instance.read(
+            limit: logLimit,
+            traceId: requestedTrace,
+            module: logModule,
+            failuresOnly: onlyFailures,
+          );
+          result = jsonEncode({
+            'count': diagnosticRecords.length,
+            'filters': {'trace_id': requestedTrace, 'module': logModule, 'failures_only': onlyFailures},
+            'logs': diagnosticRecords,
+          });
+          break;
+
+        case 'inspect_diagnostic_trace':
+          final requestedTrace = action.params['trace_id']?.toString() ?? traceId ?? '';
+          if (requestedTrace.isEmpty || requestedTrace.length > 160) {
+            actionSucceeded = false;
+            result = 'É necessário indicar um trace_id válido para investigar a execução.';
+            break;
+          }
+          final traceRecords = await DiagnosticLogger.instance.read(
+            limit: 500,
+            traceId: requestedTrace,
+          );
+          result = jsonEncode({
+            'trace_id': requestedTrace,
+            'count': traceRecords.length,
+            'logs': traceRecords,
+          });
+          break;
+
+        case 'diagnose_recent_failures':
+          final failureLimit = ((action.params['limit'] as num?)?.toInt() ?? 100).clamp(1, 250);
+          final failureRecords = await DiagnosticLogger.instance.read(
+            limit: failureLimit,
+            failuresOnly: true,
+          );
+          result = jsonEncode({
+            'failure_count': failureRecords.length,
+            'failures': failureRecords,
+          });
           break;
 
         // ─── Self Actions (Fase 3 — ler/sentir o próprio código) ─────
