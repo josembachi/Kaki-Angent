@@ -22,17 +22,7 @@ class RuntimeDatabaseTests(unittest.TestCase):
                 "INSERT INTO jobs(id,command,status,created_at,updated_at) VALUES(?,?,?,?,?)",
                 ("job-running", "echo test", "running", 1.0, 1.0),
             )
-        changed = agent_runtime.connect_db()
-        try:
-            now = __import__("time").time()
-            changed.execute(
-                """UPDATE jobs SET status='interrupted',updated_at=?,error=?
-                   WHERE status IN ('running','waiting')""",
-                (now, "interrupted"),
-            )
-            changed.commit()
-        finally:
-            changed.close()
+        agent_runtime.init_db()  # Simulate the runtime starting after a crash.
         with agent_runtime.connect_db() as db:
             row = db.execute("SELECT status FROM jobs WHERE id='job-running'").fetchone()
         self.assertEqual(row["status"], "interrupted")
