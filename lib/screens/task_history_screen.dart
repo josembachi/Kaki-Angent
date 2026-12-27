@@ -94,6 +94,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     if (confirm == true) {
       await DiagnosticLogger.instance.clear();
       await TaskHistoryLogger.clearBackgroundLogs();
+      await AgentTaskDatabase.instance.clearTaskEvents();
       await _loadHistory();
     }
   }
