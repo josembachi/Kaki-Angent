@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'diagnostic_logger.dart';
 import '../models/agent_action.dart';
 import '../models/chat_message.dart';
 import 'app_launcher_service.dart';
@@ -54,6 +55,9 @@ class ActionHandler {
     AiService? aiService,
     void Function(String)? onProgress,
   }) async {
+    final actionStartedAt = DateTime.now();
+    unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_STARTED',
+      details: {'action': action.action}));
     try {
       onProgress?.call('A iniciar ação: ${action.action.replaceAll('_', ' ')}');
       String result;
@@ -389,12 +393,18 @@ class ActionHandler {
       }
 
       onProgress?.call('Ação concluída: ${action.action.replaceAll('_', ' ')}');
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_COMPLETED',
+        status: 'SUCCESS', durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
+        details: {'action': action.action}));
       return AgentActionResult(
         actionType: action.action,
         success: true,
         details: result,
       );
     } catch (e) {
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_FAILED', level: 'ERROR', status: 'FAILED',
+        durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
+        details: {'action': action.action, 'error': e.toString()}));
       onProgress?.call('Erro na ação ${action.action}: $e');
       return AgentActionResult(
         actionType: action.action,
