@@ -1580,7 +1580,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
                 ),
               ),
 
-              if (_isLoading) _buildActivityPanel(isDark),
+              if (_isLoading) _buildActivityPanel(),
 
               // Custom Input bar
               _buildInputBar(isDark),
@@ -2184,7 +2184,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
     });
   }
 
-  Widget _buildActivityPanel(bool isDark) {
+  Widget _buildActivityPanel() {
     final accent = Theme.of(context).colorScheme.primary;
     final muted = Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62);
     final recent = _activityEvents.skip(_activityEvents.length > 3 ? _activityEvents.length - 3 : 0);
