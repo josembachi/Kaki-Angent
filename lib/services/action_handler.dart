@@ -166,12 +166,14 @@ class ActionHandler {
                       .toLowerCase()
                       .contains('servidor termux nao esta acessivel') ==
                   true) {
-            terminal.logInfo('Runtime Termux offline: preparando automaticamente...');
+            unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'RUNTIME_BOOTSTRAP_STARTED', traceId: traceId, status: 'STARTED'));
+          terminal.logInfo('Runtime Termux offline: preparando automaticamente...');
             final bootstrap = await _termuxBootstrap.ensureRuntime();
             terminal.logOutput(
               TerminalTarget.termux,
-              bootstrap['message']?.toString() ?? '',
+              bootstrap['message']?.toString() ?? '', traceId: traceId,
             );
+            unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'RUNTIME_BOOTSTRAP_FINISHED', traceId: traceId, status: bootstrap['success'] == true ? 'SUCCESS' : 'FAILED'));
             if (bootstrap['success'] == true) {
               termuxResult = await _termuxBridge.executeCommand(command);
             }
@@ -393,8 +395,9 @@ class ActionHandler {
       }
 
       onProgress?.call('Ação concluída: ${action.action.replaceAll('_', ' ')}');
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: 'SUCCESS', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
       unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_COMPLETED',
-        status: 'SUCCESS', durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
+        traceId: traceId, status: 'SUCCESS', durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
         details: {'action': action.action}));
       return AgentActionResult(
         actionType: action.action,
@@ -402,7 +405,7 @@ class ActionHandler {
         details: result,
       );
     } catch (e) {
-      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_FAILED', level: 'ERROR', status: 'FAILED',
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_FAILED', traceId: traceId, level: 'ERROR', status: 'FAILED',
         durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
         details: {'action': action.action, 'error': e.toString()}));
       onProgress?.call('Erro na ação ${action.action}: $e');
