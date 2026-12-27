@@ -135,7 +135,7 @@ class TermuxBridgeService {
           final parts = [data['stdout'] ?? '', data['stderr'] ?? '', data['error'] ?? '']
               .map((v) => v.toString()).where((v) => v.trim().isNotEmpty);
           unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'TERMUX_COMMAND_FINISHED',
-            level: commandSucceeded ? 'INFO' : 'ERROR', status: commandSucceeded ? 'SUCCESS' : state.toUpperCase(),
+            level: commandSucceeded ? 'INFO' : 'ERROR', status: commandSucceeded ? 'SUCCESS' : (state == 'completed' ? 'EXIT_CODE_NONZERO' : state.toUpperCase()),
             traceId: traceId, operationId: jobId, durationMs: DateTime.now().difference(startedAt).inMilliseconds,
             details: {'exit_code': data['exit_code'], 'stdout_characters': (data['stdout'] ?? '').toString().length, 'stderr_characters': (data['stderr'] ?? '').toString().length, 'output_preview': parts.join('\\n').length > 1200 ? parts.join('\\n').substring(0, 1200) : parts.join('\\n')}));
           return {
