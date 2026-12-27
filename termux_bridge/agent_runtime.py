@@ -124,7 +124,7 @@ async def consume_output(stream: asyncio.StreamReader, app: web.Application,
                         job_id: str, channel: str) -> bytes:
     output = bytearray()
     while True:
-        chunk = await stream.readline()
+        chunk = await stream.read(4096)
         if not chunk:
             break
         output.extend(chunk)
