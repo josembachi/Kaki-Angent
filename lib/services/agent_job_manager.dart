@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'agent_task_database.dart';\nimport 'diagnostic_logger.dart';
+import 'agent_task_database.dart';
+import 'diagnostic_logger.dart';
 
 enum AgentTaskStatus { queued, running, waiting, completed, failed, cancelled, interrupted }
 
