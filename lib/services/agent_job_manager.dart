@@ -36,11 +36,13 @@ class AgentJobManager {
   AgentJobManager({required Future<String> Function(String goal,
     void Function(String message, {double? progress}) report,
     bool Function() isCancellationRequested) runner,
-    AgentTaskDatabase? database})
-      : _runner = runner, _database = database ?? AgentTaskDatabase.instance;
+    AgentTaskDatabase? database, String? traceId})
+      : _runner = runner, _database = database ?? AgentTaskDatabase.instance,
+        _traceId = traceId;
 
   final Future<String> Function(String, void Function(String, {double? progress}), bool Function()) _runner;
   final AgentTaskDatabase _database;
+  final String? _traceId;
   final Map<String, Completer<void>> _cancellations = {};
   final _events = StreamController<AgentTaskEvent>.broadcast();
   Stream<AgentTaskEvent> get events => _events.stream;
@@ -131,7 +133,7 @@ class AgentJobManager {
       payloadJson: jsonEncode(payload));
     unawaited(DiagnosticLogger.instance.log('BACKGROUND_JOB', type,
       level: type == 'failed' ? 'ERROR' : 'INFO', status: type.toUpperCase(),
-      operationId: id, details: {'task_event': type}));
+      traceId: _traceId, operationId: id, details: {'task_event': type}));
     _events.add(AgentTaskEvent(taskId: id, type: type, message: message,
       payload: payload, createdAt: DateTime.now().toUtc()));
   }
