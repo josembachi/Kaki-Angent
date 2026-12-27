@@ -14,9 +14,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// The app talks to the PC's IP over the LAN.
 class KaliBridgeService {
   static const int defaultPort = 8765;
-  static const String defaultToken = 'kali-pa-9b01-c0de';
+  static const String defaultToken = '';
 
-  String _host = 'https://umbrella-fancied-blast.ngrok-free.dev';
+  String _host = '';
   int _port = defaultPort;
   String _token = defaultToken;
 
@@ -44,6 +44,13 @@ class KaliBridgeService {
   Future<void> loadConfig() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      // One-time migration: discard the previously embedded remote token.
+      // The user must enter a newly rotated token in Settings.
+      const migrationKey = 'kali_token_rotation_required_v1';
+      if (!(prefs.getBool(migrationKey) ?? false)) {
+        await prefs.remove('kali_token');
+        await prefs.setBool(migrationKey, true);
+      }
       _host = prefs.getString('kali_host') ?? _host;
       _port = prefs.getInt('kali_port') ?? _port;
       _token = prefs.getString('kali_token') ?? _token;
