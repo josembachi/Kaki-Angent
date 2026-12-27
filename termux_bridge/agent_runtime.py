@@ -145,10 +145,11 @@ async def run_job(app: web.Application, job_id: str) -> None:
           attempt=attempt+1 WHERE id=?""", (time.time(), time.time(), job_id))
     await emit(app, job_id, "started", "Execução iniciada.")
     process = None
+    stdout_task = stderr_task = None
     try:
         process = await asyncio.create_subprocess_shell(
             command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            cwd=str(ROOT), start_new_session=True)
+            cwd=str(ROOT), start_new_session=True, limit=1024 * 1024)
         app["processes"][job_id] = process
         stdout_task = asyncio.create_task(consume_output(process.stdout, app, job_id, "stdout"))
         stderr_task = asyncio.create_task(consume_output(process.stderr, app, job_id, "stderr"))
@@ -169,11 +170,18 @@ async def run_job(app: web.Application, job_id: str) -> None:
         if process and process.returncode is None:
             terminate_process_group(process, signal.SIGKILL)
             await process.wait()
+        if stdout_task or stderr_task:
+            await asyncio.gather(*(t for t in (stdout_task, stderr_task) if t), return_exceptions=True)
         with db_session() as db:
             db.execute("UPDATE jobs SET status='failed',error=?,updated_at=?,finished_at=? WHERE id=?",
                        ("Timeout após " + str(COMMAND_TIMEOUT) + " segundos.", time.time(), time.time(), job_id))
         await emit(app, job_id, "failed", "Tempo limite excedido.")
     except Exception as exc:
+        if process and process.returncode is None:
+            terminate_process_group(process, signal.SIGTERM)
+            await process.wait()
+        if stdout_task or stderr_task:
+            await asyncio.gather(*(t for t in (stdout_task, stderr_task) if t), return_exceptions=True)
         with db_session() as db:
             db.execute("UPDATE jobs SET status='failed',error=?,updated_at=?,finished_at=? WHERE id=?",
                        (str(exc), time.time(), time.time(), job_id))
