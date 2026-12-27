@@ -5,6 +5,7 @@ import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'dart:developer';
 import 'config/feature_flags.dart';
 import 'services/ai_service.dart';
+import 'services/agent_task_database.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'overlay_main.dart';
@@ -90,6 +91,7 @@ void main() async {
   }
 
   final prefs = await SharedPreferences.getInstance();
+  await AgentTaskDatabase.instance.recoverInterruptedTasks();
   await AiService().ensureDefaultSettings();
   themeNotifier.value = AgentTheme.fromStored(prefs.getString('themeMode'));
 
