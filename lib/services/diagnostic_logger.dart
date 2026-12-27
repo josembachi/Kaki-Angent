@@ -64,12 +64,12 @@ class DiagnosticLogger {
   Future<void> _trim(File file) async {
     if (!await file.exists()) return;
     final length = await file.length();
-    if (length <= _maxBytes) return;
     final lines = await file.readAsLines();
+    if (length <= _maxBytes && lines.length <= _maxLines) return;
     final retained = lines.length > _maxLines
         ? lines.sublist(lines.length - _maxLines) : lines;
     var output = retained.join('\n');
-    while (output.length > _maxBytes && output.isNotEmpty) {
+    while (utf8.encode(output).length > _maxBytes && output.isNotEmpty) {
       final cut = output.indexOf('\n');
       if (cut < 0) break;
       output = output.substring(cut + 1);
