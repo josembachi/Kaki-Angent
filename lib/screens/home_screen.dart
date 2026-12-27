@@ -331,7 +331,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         break;
       case 'microphone_ready':
         setState(() {
-          _isLive = true;
           _liveStatus = 'A ouvir...';
         });
         break;
@@ -1113,8 +1112,8 @@ emojis, correct accents. If everything went well, reply exactly: OK
       setState(() => _isListening = false);
       return;
     }
-    // Abre ecrã de chamada imediatamente — mic inicia dentro do CallScreen
-    _openCallScreen(isLive: false);
+    // Aguarda a confirmação do serviço antes de abrir a interface de chamada.
+    await _openCallScreen(isLive: false);
   }
 
   void _onTextChanged() {
