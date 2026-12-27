@@ -5,7 +5,9 @@ AGENT_DIR="${AGENT_HOME:-$HOME/.kali-agent}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$AGENT_DIR"
 
-cp "$SCRIPT_DIR/agent_runtime.py" "$AGENT_DIR/agent_runtime.py"
+if [[ "$SCRIPT_DIR/agent_runtime.py" != "$AGENT_DIR/agent_runtime.py" ]]; then
+  cp "$SCRIPT_DIR/agent_runtime.py" "$AGENT_DIR/agent_runtime.py"
+fi
 if [[ "$SCRIPT_DIR/start_service.sh" != "$AGENT_DIR/start_service.sh" ]]; then
   cp "$SCRIPT_DIR/start_service.sh" "$AGENT_DIR/start_service.sh"
 fi
