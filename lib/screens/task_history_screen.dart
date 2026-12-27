@@ -170,7 +170,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                                   size: 16, color: isError ? Colors.red : Colors.blueGrey),
                                 title: Text('${entry['module'] ?? 'SYSTEM'} • ${entry['event'] ?? 'EVENT'}',
                                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                                subtitle: Text('${entry['timestamp'] ?? ''}  ${details.entries.map((e) => '${e.key}: ${e.value}').join(' • ')}',
+                                subtitle: Text('${entry['timestamp'] ?? ''}  trace: ${entry['trace_id'] ?? '-'}  ${details.entries.map((e) => '${e.key}: ${e.value}').join(' • ')}',
                                   style: const TextStyle(fontSize: 11)),
                               );
                                 }).toList(),
