@@ -18,8 +18,8 @@ class DiagnosticLogger {
 
   String _redact(String value) {
     var text = value;
-    text = text.replaceAll(RegExp(r'(?i)(authorization\s*[:=]\s*bearer\s+)\S+'), r'$1[REDACTED]');
-    text = text.replaceAll(RegExp(r'(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)(\s*[:=]\s*)[^\s,;]+'), r'$1$2[REDACTED]');
+    text = text.replaceAll(RegExp(r'(authorization\s*[:=]\s*bearer\s+)\S+', caseSensitive: false), r'$1[REDACTED]');
+    text = text.replaceAll(RegExp(r'(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)(\s*[:=]\s*)[^\s,;]+', caseSensitive: false), r'$1$2[REDACTED]');
     return text.length > 1200 ? text.substring(0, 1200) : text;
   }
 
@@ -33,7 +33,7 @@ class DiagnosticLogger {
         for (final entry in details.entries) {
           final key = entry.key;
           final value = entry.value;
-          if (RegExp(r'(?i)audio|transcript|message_body|screenshot|password|token|secret|api.?key').hasMatch(key)) {
+          if (RegExp(r'audio|transcript|message_body|screenshot|password|token|secret|api.?key', caseSensitive: false).hasMatch(key)) {
             safeDetails[key] = '[OMITTED]';
           } else if (value is String) {
             safeDetails[key] = _redact(value);
