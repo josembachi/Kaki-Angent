@@ -1,0 +1,101 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+/// Bounded, local-only diagnostic journal. Never stores raw audio or credentials.
+class DiagnosticLogger {
+  DiagnosticLogger._();
+  static final DiagnosticLogger instance = DiagnosticLogger._();
+  static const int _maxBytes = 1024 * 1024;
+  static const int _maxLines = 2500;
+  Future<void> _queue = Future<void>.value();
+
+  Future<File> get _file async {
+    final dir = await getApplicationSupportDirectory();
+    return File(p.join(dir.path, 'kali_agent_diagnostics.jsonl'));
+  }
+
+  String _redact(String value) {
+    var text = value;
+    text = text.replaceAll(RegExp(r'(?i)(authorization\\s*[:=]\\s*bearer\\s+)\\S+'), r'$1[REDACTED]');
+    text = text.replaceAll(RegExp(r'(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)(\\s*[:=]\\s*)[^\\s,;]+'), r'$1$2[REDACTED]');
+    return text.length > 1200 ? text.substring(0, 1200) : text;
+  }
+
+  Future<void> log(String module, String event, {String level = 'INFO',
+      String status = 'INFO', String? traceId, String? operationId,
+      int? durationMs, Map<String, Object?> details = const {}}) {
+    final next = _queue.then((_) async {
+      try {
+        final file = await _file;
+        final safeDetails = <String, Object?>{};
+        for (final entry in details.entries) {
+          final key = entry.key;
+          final value = entry.value;
+          if (RegExp(r'(?i)audio|transcript|message_body|screenshot|password|token|secret|api.?key').hasMatch(key)) {
+            safeDetails[key] = '[OMITTED]';
+          } else if (value is String) {
+            safeDetails[key] = _redact(value);
+          } else if (value is num || value is bool || value == null) {
+            safeDetails[key] = value;
+          } else {
+            safeDetails[key] = _redact(value.toString());
+          }
+        }
+        final record = jsonEncode({
+          'timestamp': DateTime.now().toUtc().toIso8601String(),
+          'level': level, 'module': _redact(module), 'event': _redact(event),
+          'status': status, if (traceId != null) 'trace_id': traceId,
+          if (operationId != null) 'operation_id': operationId,
+          if (durationMs != null) 'duration_ms': durationMs,
+          'details': safeDetails,
+        });
+        await file.writeAsString('$record\n', mode: FileMode.append, flush: false);
+        await _trim(file);
+      } catch (_) {
+        // Diagnostics must never interrupt the application being diagnosed.
+      }
+    });
+    _queue = next;
+    return next;
+  }
+
+  Future<void> _trim(File file) async {
+    if (!await file.exists()) return;
+    final length = await file.length();
+    if (length <= _maxBytes) return;
+    final lines = await file.readAsLines();
+    final retained = lines.length > _maxLines
+        ? lines.sublist(lines.length - _maxLines) : lines;
+    var output = retained.join('\n');
+    while (output.length > _maxBytes && output.isNotEmpty) {
+      final cut = output.indexOf('\n');
+      if (cut < 0) break;
+      output = output.substring(cut + 1);
+    }
+    await file.writeAsString(output.isEmpty ? '' : '$output\n', flush: true);
+  }
+
+  Future<List<Map<String, dynamic>>> read({int limit = 250}) async {
+    await _queue;
+    try {
+      final file = await _file;
+      if (!await file.exists()) return [];
+      final lines = await file.readAsLines();
+      return lines.where((line) => line.trim().isNotEmpty).toList()
+        .reversed.take(limit).map((line) => jsonDecode(line) as Map<String, dynamic>).toList();
+    } catch (_) { return []; }
+  }
+
+  Future<void> clear() async {
+    final next = _queue.then((_) async {
+      try {
+        final file = await _file;
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    });
+    _queue = next;
+    await next;
+  }
+}
