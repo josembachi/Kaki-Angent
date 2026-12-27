@@ -46,8 +46,9 @@ class AgentTaskDatabase {
     return _database!;
   }
 
-  Future<void> insertTask(Map<String, Object?> task) async =>
-      (await database).insert('agent_tasks', task);
+  Future<void> insertTask(Map<String, Object?> task) async {
+    await (await database).insert('agent_tasks', task);
+  }
   Future<Map<String, Object?>?> getTask(String id) async {
     final rows = await (await database).query('agent_tasks', where: 'id = ?', whereArgs: [id], limit: 1);
     return rows.isEmpty ? null : rows.first;
