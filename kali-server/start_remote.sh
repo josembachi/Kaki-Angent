@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Kali Agent - Acesso remoto Kali via ngrok + servidor
-# Mantém server.py e ngrok vivos, com auto-restart.
+# Mantém o runtime persistente e ngrok vivos, com auto-restart.
 # Uso: ./start_remote.sh
 
 set -u
@@ -106,6 +106,10 @@ show_url() {
   done
 }
 
-start_server
+if [ ! -f "$RUNTIME" ]; then
+  log "ERRO: runtime não encontrado em $RUNTIME"
+  exit 1
+fi
+start_server || exit 1
 start_ngrok
 show_url
