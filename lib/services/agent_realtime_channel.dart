@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:web_socket_channel/web_socket_channel.dart';
+import 'package:web_socket_channel/io.dart';
 
 /// Reconnecting transport for live agent events. Persisted task events remain
 /// authoritative and should be fetched after every reconnect.
@@ -23,7 +24,7 @@ class AgentRealtimeChannel {
     if (_disposed || _connected) return;
     _retry?.cancel();
     try {
-      final channel = WebSocketChannel.connect(uri, protocols: protocols, headers: headers);
+      final channel = IOWebSocketChannel.connect(uri, protocols: protocols, headers: headers);
       _channel = channel;
       await channel.ready;
       if (_disposed) { await channel.sink.close(); return; }
