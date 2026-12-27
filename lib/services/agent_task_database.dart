@@ -61,10 +61,12 @@ class AgentTaskDatabase {
 
   Future<void> appendEvent({required String taskId, required String type,
     required String message, String payloadJson = '{}'}) async {
-    await (await database).insert('agent_task_events', {
+    final db = await database;
+    await db.insert('agent_task_events', {
       'task_id': taskId, 'event_type': type, 'message': message,
       'payload_json': payloadJson, 'created_at': DateTime.now().toUtc().toIso8601String(),
     });
+    await db.rawDelete('DELETE FROM agent_task_events WHERE id NOT IN (SELECT id FROM agent_task_events ORDER BY id DESC LIMIT 5000)');
   }
 
   Future<List<Map<String, Object?>>> listEvents(String taskId, {int limit = 500}) async =>
@@ -78,6 +80,11 @@ class AgentTaskDatabase {
     'updated_at': DateTime.now().toUtc().toIso8601String(),
     'error': 'Processo terminou antes de a tarefa confirmar a conclusão.',
   }, where: "status IN ('queued', 'running', 'waiting')");
+
+  /// Remove diagnostic event rows while preserving task records and results.
+  Future<void> clearTaskEvents() async {
+    await (await database).delete('agent_task_events');
+  }
 
   Future<void> close() async {
     final db = _database;
