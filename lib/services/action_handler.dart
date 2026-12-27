@@ -55,6 +55,7 @@ class ActionHandler {
     void Function(String)? onProgress,
   }) async {
     try {
+      onProgress?.call('A iniciar ação: ${action.action.replaceAll('_', ' ')}');
       String result;
 
       switch (action.action) {
@@ -387,12 +388,14 @@ class ActionHandler {
           result = action.response;
       }
 
+      onProgress?.call('Ação concluída: ${action.action.replaceAll('_', ' ')}');
       return AgentActionResult(
         actionType: action.action,
         success: true,
         details: result,
       );
     } catch (e) {
+      onProgress?.call('Erro na ação ${action.action}: $e');
       return AgentActionResult(
         actionType: action.action,
         success: false,
