@@ -116,6 +116,11 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
         title: Text('Task History (${_history.length + _durableTasks.length})'),
         actions: [
           IconButton(
+            tooltip: 'Limpar logs do sistema',
+            icon: const Icon(Icons.cleaning_services_outlined),
+            onPressed: _diagnosticLogs.isEmpty ? null : _clearDiagnosticLogs,
+          ),
+          IconButton(
             icon: const Icon(Icons.delete),
             onPressed: _history.isEmpty ? null : _clearHistory,
           ),
@@ -127,6 +132,44 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
               ? const Center(child: Text('No task history found.'))
               : Column(
                   children: [
+                    Card(
+                      margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                      child: ExpansionTile(
+                        leading: const Icon(Icons.monitor_heart_outlined),
+                        title: const Text('Logs do sistema', style: TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('${_diagnosticLogs.length} eventos recentes • armazenamento limitado'),
+                        children: [
+                          if (_diagnosticLogs.isEmpty)
+                            const ListTile(title: Text('Ainda não existem logs de diagnóstico.'))
+                          else
+                            ..._diagnosticLogs.take(40).map((entry) {
+                              final details = entry['details'] is Map ? entry['details'] as Map : const {};
+                              final isError = entry['level'] == 'ERROR';
+                              return ListTile(
+                                dense: true,
+                                leading: Icon(isError ? Icons.error_outline : Icons.circle,
+                                  size: 16, color: isError ? Colors.red : Colors.blueGrey),
+                                title: Text('${entry['module'] ?? 'SYSTEM'} • ${entry['event'] ?? 'EVENT'}',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                                subtitle: Text('${entry['timestamp'] ?? ''}  ${details.entries.map((e) => '${e.key}: ${e.value}').join(' • ')}',
+                                  style: const TextStyle(fontSize: 11)),
+                              );
+                            }),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                onPressed: _diagnosticLogs.isEmpty ? null : _clearDiagnosticLogs,
+                                icon: const Icon(Icons.delete_outline),
+                                label: const Text('Limpar logs'),
+                                style: TextButton.styleFrom(foregroundColor: Colors.red),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                     if (_analytics != null && _analytics!['totalTasks'] > 0)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
