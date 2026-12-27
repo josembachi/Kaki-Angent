@@ -6,12 +6,17 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$AGENT_DIR"
 
 cp "$SCRIPT_DIR/agent_runtime.py" "$AGENT_DIR/agent_runtime.py"
+if [[ "$SCRIPT_DIR/start_service.sh" != "$AGENT_DIR/start_service.sh" ]]; then
+  cp "$SCRIPT_DIR/start_service.sh" "$AGENT_DIR/start_service.sh"
+fi
 
 if [[ -z "${KALI_SERVER_TOKEN:-}" ]]; then
   echo "Erro: define KALI_SERVER_TOKEN antes de iniciar."
   echo "Exemplo: export KALI_SERVER_TOKEN=\"$(python -c 'import secrets; print(secrets.token_urlsafe(32))')\""
   exit 1
 fi
+printf 'export KALI_SERVER_TOKEN=%q\\n' "$KALI_SERVER_TOKEN" > "$AGENT_DIR/runtime.env"
+chmod 600 "$AGENT_DIR/runtime.env"
 
 if ! python -c "import aiohttp" >/dev/null 2>&1; then
   echo "A instalar dependência aiohttp..."
