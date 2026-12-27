@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'agent_realtime_channel.dart';
 
 /// Client for the persistent SQLite runtime hosted by Termux.
 class TermuxBridgeService {
@@ -12,6 +13,11 @@ class TermuxBridgeService {
   static const String _tokenKey = 'termux_server_token';
 
   String _token = '';
+  AgentRealtimeChannel? _realtime;
+  StreamSubscription<Map<String, dynamic>>? _realtimeSubscription;
+  final StreamController<Map<String, dynamic>> _runtimeEvents =
+      StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get realtimeEvents => _runtimeEvents.stream;
   String get _baseUrl => 'http://$serverHost:$serverPort';
   Map<String, String> get _headers => {
     'Content-Type': 'application/json',
@@ -21,6 +27,26 @@ class TermuxBridgeService {
   Future<void> loadConfig() async {
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString(_tokenKey) ?? '';
+  }
+
+  Future<void> connectRealtime() async {
+    await loadConfig();
+    if (_token.isEmpty) throw StateError('Token do runtime Termux não configurado.');
+    if (_realtime?.isConnected == true) return;
+    await _realtimeSubscription?.cancel();
+    await _realtime?.dispose();
+    _realtime = AgentRealtimeChannel(
+      uri: Uri.parse('ws://$serverHost:$serverPort/ws/events'),
+      headers: {'X-Auth-Token': _token},
+    );
+    _realtimeSubscription = _realtime!.events.listen(_runtimeEvents.add);
+    await _realtime!.connect();
+  }
+
+  Future<void> dispose() async {
+    await _realtimeSubscription?.cancel();
+    await _realtime?.dispose();
+    await _runtimeEvents.close();
   }
 
   Future<void> saveToken(String value) async {
@@ -59,7 +85,7 @@ class TermuxBridgeService {
     final trimmed = command.trim();
     if (trimmed.isEmpty) return {'status': 'error', 'output': 'Comando vazio.'};
     try {
-      await loadConfig();
+      await connectRealtime();
       if (_token.isEmpty) {
         return {'status': 'error', 'output': 'Token do runtime Termux não configurado nas definições.'};
       }
