@@ -216,6 +216,11 @@ async def health(_request: web.Request):
 
 async def on_startup(app: web.Application):
     init_db()
+    # Restore queued jobs left in SQLite before the previous process stopped.
+    with connect_db() as db:
+        pending = db.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY created_at").fetchall()
+    for row in pending:
+        await app["queue"].put(row["id"])
     app["workers"] = [asyncio.create_task(worker(app, app["queue"])) for _ in range(WORKERS)]
 
 async def on_cleanup(app: web.Application):
@@ -235,10 +240,15 @@ def create_app():
     app.on_cleanup.append(on_cleanup)
     app.router.add_get("/health", health)
     app.router.add_post("/api/jobs", create_job)
+    app.router.add_post("/api/tasks", create_job)
     app.router.add_get("/api/jobs", list_jobs)
+    app.router.add_get("/api/tasks", list_jobs)
     app.router.add_get("/api/jobs/{job_id}", get_job)
+    app.router.add_get("/api/tasks/{job_id}", get_job)
     app.router.add_post("/api/jobs/{job_id}/cancel", cancel_job)
+    app.router.add_post("/api/tasks/{job_id}/cancel", cancel_job)
     app.router.add_get("/api/jobs/{job_id}/events", job_events)
+    app.router.add_get("/api/tasks/{job_id}/events", job_events)
     app.router.add_get("/ws/events", websocket_events)
     return app
 
