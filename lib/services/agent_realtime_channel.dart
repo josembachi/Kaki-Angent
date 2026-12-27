@@ -48,7 +48,7 @@ class AgentRealtimeChannel {
     _channel = null;
     if (_disposed) return;
     _attempt++;
-    final seconds = 1 << (_attempt.clamp(1, 5) - 1);
+    final seconds = 1 << (_attempt.clamp(1, 5).toInt() - 1);
     final delay = Duration(seconds: seconds);
     _retry?.cancel();
     _retry = Timer(delay > maxReconnectDelay ? maxReconnectDelay : delay, () => unawaited(connect()));
