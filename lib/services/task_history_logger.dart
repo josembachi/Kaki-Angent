@@ -42,8 +42,9 @@ class TaskHistoryLogger {
     int maxLines = 1000,
   }) async {
     await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
-    if (await file.length() <= maxBytes) return;
+    final currentBytes = await file.length();
     final lines = await file.readAsLines();
+    if (currentBytes <= maxBytes && lines.length <= maxLines) return;
     final retained = lines.length > maxLines
         ? lines.sublist(lines.length - maxLines)
         : lines;
