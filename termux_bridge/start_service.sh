@@ -15,7 +15,7 @@ if [[ -z "${KALI_SERVER_TOKEN:-}" ]]; then
   echo "Exemplo: export KALI_SERVER_TOKEN=\"$(python -c 'import secrets; print(secrets.token_urlsafe(32))')\""
   exit 1
 fi
-printf 'export KALI_SERVER_TOKEN=%q\\n' "$KALI_SERVER_TOKEN" > "$AGENT_DIR/runtime.env"
+printf 'export KALI_SERVER_TOKEN=%q\n' "$KALI_SERVER_TOKEN" > "$AGENT_DIR/runtime.env"
 chmod 600 "$AGENT_DIR/runtime.env"
 
 if ! python -c "import aiohttp" >/dev/null 2>&1; then
