@@ -53,11 +53,13 @@ class ActionHandler {
   Future<AgentActionResult> execute(
     AgentAction action, {
     AiService? aiService,
+    String? traceId,
     void Function(String)? onProgress,
   }) async {
     final actionStartedAt = DateTime.now();
+    unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RECEIVED_BY_EXECUTOR', traceId: traceId, status: 'RECEIVED', details: {'action': action.action}));
     unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_STARTED',
-      details: {'action': action.action}));
+      traceId: traceId, details: {'action': action.action}));
     try {
       onProgress?.call('A iniciar ação: ${action.action.replaceAll('_', ' ')}');
       String result;
@@ -401,6 +403,7 @@ class ActionHandler {
       }
 
       onProgress?.call('Ação concluída: ${action.action.replaceAll('_', ' ')}');
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: 'SUCCESS', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
       unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: 'SUCCESS', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
       unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_COMPLETED',
         traceId: traceId, status: 'SUCCESS', durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
