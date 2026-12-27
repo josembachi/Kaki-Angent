@@ -113,9 +113,10 @@ class _HackerHeaderState extends State<HackerHeader>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  _logo(),
+              if (!widget.compact)
+                Row(
+                  children: [
+                    _logo(),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
