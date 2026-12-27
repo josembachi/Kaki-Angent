@@ -5,9 +5,10 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 /// Reconnecting transport for live agent events. Persisted task events remain
 /// authoritative and should be fetched after every reconnect.
 class AgentRealtimeChannel {
-  AgentRealtimeChannel({required this.uri, this.protocols, this.maxReconnectDelay = const Duration(seconds: 30)});
+  AgentRealtimeChannel({required this.uri, this.protocols, this.headers = const {}, this.maxReconnectDelay = const Duration(seconds: 30)});
   final Uri uri;
   final Iterable<String>? protocols;
+  final Map<String, dynamic> headers;
   final Duration maxReconnectDelay;
   final _events = StreamController<Map<String, dynamic>>.broadcast();
   WebSocketChannel? _channel;
@@ -22,7 +23,7 @@ class AgentRealtimeChannel {
     if (_disposed || _connected) return;
     _retry?.cancel();
     try {
-      final channel = WebSocketChannel.connect(uri, protocols: protocols);
+      final channel = WebSocketChannel.connect(uri, protocols: protocols, headers: headers);
       _channel = channel;
       await channel.ready;
       if (_disposed) { await channel.sink.close(); return; }
