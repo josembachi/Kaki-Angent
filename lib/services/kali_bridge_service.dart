@@ -92,6 +92,7 @@ class KaliBridgeService {
     final trimmed = command.trim();
     final startedAt = DateTime.now();
     unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_REQUESTED', traceId: traceId, status: 'SENT', details: {'command': trimmed.length > 1000 ? trimmed.substring(0, 1000) : trimmed}));
+    unawaited(DiagnosticLogger.instance.log('KALI_RUNTIME', 'COMMAND_SENT_TO_KALI_SERVER', traceId: traceId, status: 'SENT'));
     if (trimmed.isEmpty) {
       return {'status': 'error', 'output': 'Comando vazio.'};
     }
