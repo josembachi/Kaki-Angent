@@ -130,16 +130,18 @@ class TermuxBridgeService {
         final data = jsonDecode(response.body) as Map<String, dynamic>;
         final state = data['status']?.toString() ?? 'unknown';
         if (['completed', 'failed', 'cancelled', 'interrupted'].contains(state)) {
+          final exitCode = (data['exit_code'] as num?)?.toInt();
+          final commandSucceeded = state == 'completed' && (exitCode == null || exitCode == 0);
           final parts = [data['stdout'] ?? '', data['stderr'] ?? '', data['error'] ?? '']
               .map((v) => v.toString()).where((v) => v.trim().isNotEmpty);
           unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'TERMUX_COMMAND_FINISHED',
-            level: state == 'completed' ? 'INFO' : 'ERROR', status: state.toUpperCase(),
+            level: commandSucceeded ? 'INFO' : 'ERROR', status: commandSucceeded ? 'SUCCESS' : state.toUpperCase(),
             traceId: traceId, operationId: jobId, durationMs: DateTime.now().difference(startedAt).inMilliseconds,
             details: {'exit_code': data['exit_code'], 'stdout_characters': (data['stdout'] ?? '').toString().length, 'stderr_characters': (data['stderr'] ?? '').toString().length, 'output_preview': parts.join('\\n').length > 1200 ? parts.join('\\n').substring(0, 1200) : parts.join('\\n')}));
           return {
-            'status': state == 'completed' ? 'SUCCESS' : 'ERROR',
+            'status': commandSucceeded ? 'SUCCESS' : 'ERROR',
             'output': parts.join('\n'),
-            'return_code': data['exit_code'] ?? -1,
+            'return_code': exitCode ?? (commandSucceeded ? 0 : -1),
             'job_id': jobId,
             'command': trimmed,
           };
