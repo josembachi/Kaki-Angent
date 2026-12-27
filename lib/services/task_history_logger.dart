@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:path_provider/path_provider.dart';\nimport 'diagnostic_logger.dart';
+import 'package:path_provider/path_provider.dart';
+import 'diagnostic_logger.dart';
 
 class TaskHistoryLogger {
   static Future<Directory> get _fallbackDirectory async {
@@ -49,6 +50,7 @@ class TaskHistoryLogger {
       };
       
       await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+      await DiagnosticLogger.instance.log('TASK_HISTORY', 'TASK_RECORDED', details: {'status': status, 'steps': steps, 'tokens': totalTokens});
     } catch (e) {
       print('Failed to write task history: $e');
     }
@@ -73,6 +75,7 @@ class TaskHistoryLogger {
         'timestamp': DateTime.now().toIso8601String(),
       };
       await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+      await DiagnosticLogger.instance.log('BACKGROUND_AUTOMATION', 'SCREEN_OBSERVATION_RECORDED', details: {'step': stepId, 'package': packageName ?? 'unknown'});
     } catch (e) {
       print('Failed to write background observation: $e');
     }
