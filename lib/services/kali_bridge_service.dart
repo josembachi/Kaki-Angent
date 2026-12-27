@@ -110,14 +110,17 @@ class KaliBridgeService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        final returnCode = (data['return_code'] as num?)?.toInt();
+        final reportedStatus = (data['status'] ?? 'UNKNOWN').toString().toLowerCase();
+        final commandSucceeded = ['success', 'completed'].contains(reportedStatus) && (returnCode == null || returnCode == 0);
         unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_RESPONSE_RECEIVED',
-          traceId: traceId, status: (data['status'] ?? 'UNKNOWN').toString().toUpperCase(),
+          traceId: traceId, level: commandSucceeded ? 'INFO' : 'ERROR', status: commandSucceeded ? 'SUCCESS' : 'FAILED',
           durationMs: DateTime.now().difference(startedAt).inMilliseconds,
           details: {'return_code': data['return_code'], 'output_characters': (data['output'] ?? '').toString().length, 'output_preview': (data['output'] ?? '').toString().length > 1200 ? (data['output'] ?? '').toString().substring(0, 1200) : (data['output'] ?? '').toString()}));
         return {
-          'status': data['status'] ?? 'error',
+          'status': commandSucceeded ? 'SUCCESS' : 'ERROR',
           'output': data['output'] ?? '',
-          'return_code': data['return_code'] ?? -1,
+          'return_code': returnCode ?? (commandSucceeded ? 0 : -1),
           'command': trimmed,
         };
       } else if (response.statusCode == 401) {
