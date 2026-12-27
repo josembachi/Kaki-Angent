@@ -645,8 +645,31 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         if (data is! Map<String, dynamic> || !data.containsKey('choices')) {
           throw Exception('Unexpected API response format: $data');
         }
-        String content = data['choices'][0]['message']['content'] as String;
-        content = normalizeVisibleContent(content);
+        final choices = data['choices'] as List;
+        if (choices.isEmpty || choices.first is! Map) {
+          throw Exception('A API devolveu choices vazio ou inválido.');
+        }
+        final message = (choices.first as Map)['message'];
+        if (message is! Map) {
+          throw Exception('A API não devolveu message no formato esperado.');
+        }
+
+        // Task planning MUST preserve the model's raw structured response.
+        // normalizeVisibleContent() is for chat UI and injects a generic
+        // "Relatório final pendente" fallback when content is empty. That
+        // fallback is not JSON and makes the command planner stop after retries.
+        String content = (message['content'] ?? '').toString().trim();
+        content = content
+            .replaceAll(RegExp(r'<think>[\\s\\S]*?</think>', dotAll: true), '')
+            .trim();
+        if (content.isEmpty) {
+          final finishReason = (choices.first as Map)['finish_reason'] ??
+              data['choices'][0]['finish_reason'] ??
+              'desconhecido';
+          throw Exception(
+            'O modelo devolveu conteúdo vazio para o planeador (finish_reason: $finishReason).',
+          );
+        }
 
         int tokens = 0;
         if (data.containsKey('usage') &&
