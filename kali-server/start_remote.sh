@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PrivateAgent - Acesso remoto Kali via ngrok + servidor
+# Kali Agent - Acesso remoto Kali via ngrok + servidor
 # Mantém server.py e ngrok vivos, com auto-restart.
 # Uso: ./start_remote.sh
 
@@ -52,7 +52,7 @@ start_ngrok() {
 show_url() {
   echo
   echo "=============================================="
-  echo "   PrivateAgent — Kali Remoto (ngrok)"
+  echo "   Kali Agent — Kali Remoto (ngrok)"
   echo "=============================================="
   local url
   url=$(curl -sf -m 3 http://127.0.0.1:4040/api/tunnels 2>/dev/null | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['tunnels'][0]['public_url'] if d.get('tunnels') else '')" 2>/dev/null)
