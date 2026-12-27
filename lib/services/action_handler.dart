@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+import 'diagnostic_logger.dart';
 import '../models/agent_action.dart';
 import '../models/chat_message.dart';
 import 'app_launcher_service.dart';
@@ -9,6 +12,7 @@ import 'shizuku_service.dart';
 import 'screen_automation_service.dart';
 import 'task_executor.dart';
 import 'command_task_executor.dart';
+import 'agent_job_manager.dart';
 import 'command_memory_service.dart';
 import 'ai_service.dart';
 import 'termux_bridge_service.dart';
@@ -43,15 +47,24 @@ class ActionHandler {
 
   /// The currently running command executor, if any (Task B — commands)
   CommandTaskExecutor? _currentCommandExecutor;
+  AgentJobManager? _activeJobManager;
+  String? _activeJobId;
 
   /// Execute an action and return the result
   Future<AgentActionResult> execute(
     AgentAction action, {
     AiService? aiService,
+    String? traceId,
     void Function(String)? onProgress,
   }) async {
+    final actionStartedAt = DateTime.now();
+    unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RECEIVED_BY_EXECUTOR', traceId: traceId, status: 'RECEIVED', details: {'action': action.action}));
+    unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_STARTED',
+      traceId: traceId, details: {'action': action.action}));
     try {
+      onProgress?.call('A iniciar ação: ${action.action.replaceAll('_', ' ')}');
       String result;
+      bool actionSucceeded = true;
 
       switch (action.action) {
         case 'open_app':
@@ -148,8 +161,9 @@ class ActionHandler {
         case 'run_termux_command':
           final command = action.params['command'] as String? ?? '';
           final terminal = TerminalService.instance;
-          terminal.logCmd(TerminalTarget.termux, command);
-          var termuxResult = await _termuxBridge.executeCommand(command);
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'COMMAND_ROUTED_TO_TERMUX', traceId: traceId, status: 'DISPATCHED', details: {'command': command.length > 1000 ? command.substring(0, 1000) : command}));
+          terminal.logCmd(TerminalTarget.termux, command, traceId: traceId);
+          var termuxResult = await _termuxBridge.executeCommand(command, traceId: traceId);
           var termuxStatus = termuxResult['status']?.toString() ?? 'error';
           if (termuxStatus == 'error' &&
               termuxResult['output']
@@ -157,22 +171,28 @@ class ActionHandler {
                       .toLowerCase()
                       .contains('servidor termux nao esta acessivel') ==
                   true) {
-            terminal.logInfo('Runtime Termux offline: preparando automaticamente...');
+            unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'RUNTIME_BOOTSTRAP_STARTED', traceId: traceId, status: 'STARTED'));
+          terminal.logInfo('Runtime Termux offline: preparando automaticamente...');
             final bootstrap = await _termuxBootstrap.ensureRuntime();
             terminal.logOutput(
               TerminalTarget.termux,
-              bootstrap['message']?.toString() ?? '',
+              bootstrap['message']?.toString() ?? '', traceId: traceId,
             );
+            unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'RUNTIME_BOOTSTRAP_FINISHED', traceId: traceId, status: bootstrap['success'] == true ? 'SUCCESS' : 'FAILED'));
             if (bootstrap['success'] == true) {
-              termuxResult = await _termuxBridge.executeCommand(command);
+              termuxResult = await _termuxBridge.executeCommand(command, traceId: traceId);
             }
           }
           final tStatus = termuxResult['status']?.toString() ?? 'error';
+          final tExitCode = (termuxResult['return_code'] as num?)?.toInt();
+          actionSucceeded = ['success', 'completed'].contains(tStatus.toLowerCase()) && (tExitCode == null || tExitCode == 0);
           final tOutput = termuxResult['output']?.toString() ?? '';
-          terminal.logOutput(TerminalTarget.termux, tOutput);
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'TERMUX_RESULT_RECEIVED_BY_APP', traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', details: {'output_characters': tOutput.length, 'output_preview': tOutput.length > 1200 ? tOutput.substring(0, 1200) : tOutput, 'return_code': termuxResult['return_code']}));
+          terminal.logOutput(TerminalTarget.termux, tOutput, traceId: traceId);
           terminal.logResult(
             TerminalTarget.termux,
-            status: tStatus,
+            traceId: traceId,
+            status: actionSucceeded ? tStatus : 'ERROR',
             returnCode: (termuxResult['return_code'] as num?)?.toInt(),
           );
           CommandMemoryService.instance.logStep(
@@ -188,14 +208,19 @@ class ActionHandler {
         case 'run_kali_command':
           final kaliCommand = action.params['command'] as String? ?? '';
           final terminal = TerminalService.instance;
-          terminal.logCmd(TerminalTarget.kali, kaliCommand);
-          final kaliResult = await _kaliBridge.executeCommand(kaliCommand);
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'COMMAND_ROUTED_TO_KALI', traceId: traceId, status: 'DISPATCHED', details: {'command': kaliCommand.length > 1000 ? kaliCommand.substring(0, 1000) : kaliCommand}));
+          terminal.logCmd(TerminalTarget.kali, kaliCommand, traceId: traceId);
+          final kaliResult = await _kaliBridge.executeCommand(kaliCommand, traceId: traceId);
           final kStatus = kaliResult['status']?.toString() ?? 'error';
+          final kExitCode = (kaliResult['return_code'] as num?)?.toInt();
+          actionSucceeded = ['success', 'completed'].contains(kStatus.toLowerCase()) && (kExitCode == null || kExitCode == 0);
           final kOutput = kaliResult['output']?.toString() ?? '';
-          terminal.logOutput(TerminalTarget.kali, kOutput);
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'KALI_RESULT_RECEIVED_BY_APP', traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', details: {'output_characters': kOutput.length, 'output_preview': kOutput.length > 1200 ? kOutput.substring(0, 1200) : kOutput, 'return_code': kaliResult['return_code']}));
+          terminal.logOutput(TerminalTarget.kali, kOutput, traceId: traceId);
           terminal.logResult(
             TerminalTarget.kali,
-            status: kStatus,
+            traceId: traceId,
+            status: actionSucceeded ? kStatus : 'ERROR',
             returnCode: (kaliResult['return_code'] as num?)?.toInt(),
           );
           CommandMemoryService.instance.logStep(
@@ -260,27 +285,67 @@ class ActionHandler {
             result = 'AI service not available for task execution.';
             break;
           }
-          // Roteamento: accessibility ON → TaskExecutor (UI), OFF → CommandTaskExecutor (comandos)
-          final accessibilityOn = await _screenAutomation.isServiceRunning();
-          if (accessibilityOn) {
-            _currentExecutor = TaskExecutor(
-              aiService: aiService,
-              screenService: _screenAutomation,
-              appLauncher: _appLauncher,
-              shizukuService: _shizuku,
-              onProgress: onProgress,
+          // Cada tarefa multi-etapas é registada em SQLite antes de executar.
+          final manager = AgentJobManager(
+            traceId: traceId,
+            runner: (taskGoal, report, isCancellationRequested) async {
+              final accessibilityOn = await _screenAutomation.isServiceRunning();
+              if (accessibilityOn) {
+                final executor = TaskExecutor(
+                  aiService: aiService,
+                  screenService: _screenAutomation,
+                  appLauncher: _appLauncher,
+                  shizukuService: _shizuku,
+                  onProgress: (message) => report(message),
+                  traceId: traceId,
+                );
+                _currentExecutor = executor;
+                final watcher = Timer.periodic(const Duration(milliseconds: 250), (_) {
+                  if (isCancellationRequested()) executor.cancel();
+                });
+                try {
+                  return await executor.executeTask(taskGoal);
+                } finally {
+                  watcher.cancel();
+                  _currentExecutor = null;
+                }
+              }
+              final executor = CommandTaskExecutor(
+                aiService: aiService,
+                termuxBridge: _termuxBridge,
+                kaliBridge: _kaliBridge,
+                onProgress: (message) => report(message),
+                traceId: traceId,
+              );
+              _currentCommandExecutor = executor;
+              final watcher = Timer.periodic(const Duration(milliseconds: 250), (_) {
+                if (isCancellationRequested()) executor.cancel();
+              });
+              try {
+                return await executor.execute(taskGoal);
+              } finally {
+                watcher.cancel();
+                _currentCommandExecutor = null;
+              }
+            },
+          );
+          await manager.initialize();
+          final task = await manager.createTask(goal, metadata: {'source': 'chat_action'});
+          _activeJobManager = manager;
+          _activeJobId = task.id;
+          try {
+            await manager.startTask(task.id);
+            final completed = await manager.waitForTask(
+              task.id,
+              timeout: const Duration(minutes: 31),
             );
-            result = await _currentExecutor!.executeTask(goal);
-            _currentExecutor = null;
-          } else {
-            _currentCommandExecutor = CommandTaskExecutor(
-              aiService: aiService,
-              termuxBridge: _termuxBridge,
-              kaliBridge: _kaliBridge,
-              onProgress: onProgress,
-            );
-            result = await _currentCommandExecutor!.execute(goal);
-            _currentCommandExecutor = null;
+            actionSucceeded = completed.status == AgentTaskStatus.completed;
+            unawaited(DiagnosticLogger.instance.log('BACKGROUND_JOB', 'BACKGROUND_TASK_FINAL_STATUS', traceId: traceId, level: actionSucceeded ? 'INFO' : 'ERROR', status: completed.status.name.toUpperCase(), operationId: task.id, details: {'progress': completed.progress}));
+            result = completed.result ?? completed.error ?? completed.status.name;
+          } finally {
+            _activeJobManager = null;
+            _activeJobId = null;
+            await manager.dispose();
           }
           break;
 
@@ -312,6 +377,84 @@ class ActionHandler {
 
         case 'stop_location_tracking':
           result = await LocationAgentService.instance.stopTracking();
+          break;
+
+        // ─── Read-only diagnostic tools for the AI ───────────────────
+        case 'read_diagnostic_logs':
+          final logLimit = ((action.params['limit'] as num?)?.toInt() ?? 80).clamp(1, 100).toInt();
+          final logModule = action.params['module']?.toString();
+          final requestedTrace = action.params['trace_id']?.toString();
+          final onlyFailures = action.params['failures_only'] == true;
+          final diagnosticRecords = await DiagnosticLogger.instance.read(
+            limit: logLimit,
+            traceId: requestedTrace,
+            module: logModule,
+            failuresOnly: onlyFailures,
+          );
+          result = jsonEncode({
+            'count': diagnosticRecords.length,
+            'filters': {'trace_id': requestedTrace, 'module': logModule, 'failures_only': onlyFailures},
+            'logs': diagnosticRecords,
+          });
+          break;
+
+        case 'inspect_diagnostic_trace':
+          var requestedTrace = action.params['trace_id']?.toString() ?? '';
+          if (requestedTrace.isEmpty) {
+            final recent = await DiagnosticLogger.instance.read(limit: 250);
+            for (final record in recent) {
+              final candidate = (record['trace_id'] ?? '').toString();
+              if (candidate.isNotEmpty && candidate != traceId) {
+                requestedTrace = candidate;
+                break;
+              }
+            }
+          }
+          if (requestedTrace.length > 160) {
+            actionSucceeded = false;
+            result = 'O trace_id indicado é inválido.';
+            break;
+          }
+          final traceRecords = requestedTrace.isEmpty
+              ? await DiagnosticLogger.instance.read(limit: 100)
+              : await DiagnosticLogger.instance.read(limit: 100, traceId: requestedTrace);
+          final relatedFailures = await DiagnosticLogger.instance.read(
+            limit: 60,
+            failuresOnly: true,
+          );
+          final compactRecords = traceRecords.map((record) {
+            final details = Map<String, dynamic>.from(
+              record['details'] is Map ? record['details'] as Map : const {},
+            );
+            for (final entry in details.entries.toList()) {
+              final value = entry.value;
+              if (value is String && value.length > 500) {
+                details[entry.key] = value.substring(0, 500);
+              }
+            }
+            return <String, dynamic>{...record, 'details': details};
+          }).toList();
+          result = jsonEncode({
+            'trace_id': requestedTrace.isEmpty ? null : requestedTrace,
+            'correlation': requestedTrace.isEmpty ? 'trace_id_unavailable_recent_logs_only' : 'trace_id_matched',
+            'count': compactRecords.length,
+            'logs': compactRecords,
+            'recent_failures': relatedFailures
+                .where((record) => requestedTrace.isEmpty || record['trace_id'] == requestedTrace)
+                .take(20).toList(),
+          });
+          break;
+
+        case 'diagnose_recent_failures':
+          final failureLimit = ((action.params['limit'] as num?)?.toInt() ?? 100).clamp(1, 250);
+          final failureRecords = await DiagnosticLogger.instance.read(
+            limit: failureLimit,
+            failuresOnly: true,
+          );
+          result = jsonEncode({
+            'failure_count': failureRecords.length,
+            'failures': failureRecords,
+          });
           break;
 
         // ─── Self Actions (Fase 3 — ler/sentir o próprio código) ─────
@@ -348,12 +491,21 @@ class ActionHandler {
           result = action.response;
       }
 
+      onProgress?.call('Ação concluída: ${action.action.replaceAll('_', ' ')}');
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_RESULT_RETURNED_TO_ORCHESTRATOR', traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', details: {'action': action.action, 'result_characters': result.length, 'result_preview': result.length > 1200 ? result.substring(0, 1200) : result}));
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_COMPLETED',
+        traceId: traceId, status: actionSucceeded ? 'SUCCESS' : 'FAILED', durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
+        details: {'action': action.action}));
       return AgentActionResult(
         actionType: action.action,
-        success: true,
+        success: actionSucceeded,
         details: result,
       );
     } catch (e) {
+      unawaited(DiagnosticLogger.instance.log('ACTION_ENGINE', 'ACTION_FAILED', traceId: traceId, level: 'ERROR', status: 'FAILED',
+        durationMs: DateTime.now().difference(actionStartedAt).inMilliseconds,
+        details: {'action': action.action, 'error': e.toString()}));
+      onProgress?.call('Erro na ação ${action.action}: $e');
       return AgentActionResult(
         actionType: action.action,
         success: false,
@@ -366,6 +518,9 @@ class ActionHandler {
   void cancelTask() {
     _currentExecutor?.cancel();
     _currentCommandExecutor?.cancel();
+    final manager = _activeJobManager;
+    final id = _activeJobId;
+    if (manager != null && id != null) unawaited(manager.requestCancel(id));
   }
 
   /// Usuário deu ordem/cancelamento por voz durante execução

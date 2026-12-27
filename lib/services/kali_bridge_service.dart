@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'diagnostic_logger.dart';
 
 /// Service that communicates with the Kali Linux Background Server
 /// running on the user's PC (same WiFi network) via HTTP.
@@ -14,9 +15,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// The app talks to the PC's IP over the LAN.
 class KaliBridgeService {
   static const int defaultPort = 8765;
-  static const String defaultToken = 'kali-pa-9b01-c0de';
+  static const String defaultToken = '';
 
-  String _host = 'https://umbrella-fancied-blast.ngrok-free.dev';
+  String _host = '';
   int _port = defaultPort;
   String _token = defaultToken;
 
@@ -87,8 +88,11 @@ class KaliBridgeService {
   ///   - status: "SUCCESS" | "ERROR" | "blocked" | "error"
   ///   - output: the command output
   ///   - return_code: the exit code
-  Future<Map<String, dynamic>> executeCommand(String command) async {
+  Future<Map<String, dynamic>> executeCommand(String command, {String? traceId}) async {
     final trimmed = command.trim();
+    final startedAt = DateTime.now();
+    unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_REQUESTED', traceId: traceId, status: 'SENT', details: {'command': trimmed.length > 1000 ? trimmed.substring(0, 1000) : trimmed}));
+    unawaited(DiagnosticLogger.instance.log('KALI_RUNTIME', 'COMMAND_SENT_TO_KALI_SERVER', traceId: traceId, status: 'SENT'));
     if (trimmed.isEmpty) {
       return {'status': 'error', 'output': 'Comando vazio.'};
     }
@@ -107,10 +111,17 @@ class KaliBridgeService {
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
+        final returnCode = (data['return_code'] as num?)?.toInt();
+        final reportedStatus = (data['status'] ?? 'UNKNOWN').toString().toLowerCase();
+        final commandSucceeded = ['success', 'completed'].contains(reportedStatus) && (returnCode == null || returnCode == 0);
+        unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_RESPONSE_RECEIVED',
+          traceId: traceId, level: commandSucceeded ? 'INFO' : 'ERROR', status: commandSucceeded ? 'SUCCESS' : 'FAILED',
+          durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+          details: {'return_code': data['return_code'], 'output_characters': (data['output'] ?? '').toString().length, 'output_preview': (data['output'] ?? '').toString().length > 1200 ? (data['output'] ?? '').toString().substring(0, 1200) : (data['output'] ?? '').toString()}));
         return {
-          'status': data['status'] ?? 'error',
+          'status': commandSucceeded ? 'SUCCESS' : 'ERROR',
           'output': data['output'] ?? '',
-          'return_code': data['return_code'] ?? -1,
+          'return_code': returnCode ?? (commandSucceeded ? 0 : -1),
           'command': trimmed,
         };
       } else if (response.statusCode == 401) {
@@ -126,7 +137,8 @@ class KaliBridgeService {
           'output': 'Servidor Kali retornou status ${response.statusCode}.',
         };
       }
-    } on SocketException {
+    } on SocketException catch (error) {
+      unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'KALI_COMMAND_NETWORK_ERROR', level: 'ERROR', status: 'FAILED', durationMs: DateTime.now().difference(startedAt).inMilliseconds, details: {'error': error.message}));
       return {
         'status': 'error',
         'output':

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../main.dart';
 import '../services/terminal_service.dart';
+import '../services/diagnostic_logger.dart';
 import '../services/termux_bridge_service.dart';
 import '../services/kali_bridge_service.dart';
 
@@ -48,6 +49,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _manualController = TextEditingController();
   StreamSubscription<List<TerminalEntry>>? _subscription;
+  StreamSubscription<Map<String, dynamic>>? _runtimeSubscription;
 
   TerminalTarget _manualTarget = TerminalTarget.kali;
 
@@ -59,10 +61,32 @@ class _TerminalScreenState extends State<TerminalScreen>
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-    _subscription = _terminal.stream.listen((_) {
+    _subscription = _terminal.stream.listen((entries) {
       if (!mounted) return;
       setState(() {});
       _scrollToBottom();
+      if (entries.isNotEmpty) {
+        final latest = entries.last;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          unawaited(DiagnosticLogger.instance.log('TERMINAL_UI', 'TERMINAL_ENTRY_RENDERED',
+            traceId: latest.traceId, status: 'RENDERED',
+            details: {'target': latest.targetLabel, 'entry_type': latest.type.name,
+              'characters': latest.text.length}));
+        });
+      }
+    });
+    _runtimeSubscription = widget.termuxBridge.realtimeEvents.listen((event) {
+      if (!mounted) return;
+      final type = event['type']?.toString() ?? '';
+      final message = event['message']?.toString() ?? '';
+      if (type == 'output' && message.isNotEmpty) {
+        _terminal.logOutput(TerminalTarget.termux, message);
+      } else if (type == 'started') {
+        _terminal.logInfo('Termux: tarefa em execução.');
+      } else if (type == 'completed' || type == 'failed' || type == 'cancelled') {
+        _terminal.logInfo('Termux: ' + message);
+      }
     });
     _checkServers();
   }
@@ -70,6 +94,7 @@ class _TerminalScreenState extends State<TerminalScreen>
   @override
   void dispose() {
     _subscription?.cancel();
+    _runtimeSubscription?.cancel();
     _tabController.dispose();
     _scrollController.dispose();
     _manualController.dispose();

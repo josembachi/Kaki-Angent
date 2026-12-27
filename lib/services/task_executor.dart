@@ -11,6 +11,7 @@ import 'skill_memory_service.dart';
 import 'recovery_engine.dart';
 import 'error_memory_service.dart';
 import '../models/saved_skill.dart';
+import 'diagnostic_logger.dart';
 
 /// Executes multi-step UI automation tasks using LLM-guided screen reading.
 ///
@@ -27,6 +28,7 @@ class TaskExecutor {
 
   /// Callback to report progress messages to the UI
   final void Function(String message)? onProgress;
+  final String? traceId;
 
   /// Set to true to cancel the running task
   bool _cancelled = false;
@@ -60,6 +62,7 @@ class TaskExecutor {
     required AppLauncherService appLauncher,
     required ShizukuService shizukuService,
     this.onProgress,
+    this.traceId,
   })  : _aiService = aiService,
        _screenService = screenService,
        _appLauncher = appLauncher,
@@ -409,12 +412,15 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the visual summary, the text du
         userGoal = override.text;
       }
 
+      unawaited(DiagnosticLogger.instance.log('ANDROID_AUTOMATION', 'SCREEN_CONTEXT_SENT_TO_AI', traceId: traceId, status: 'SENT', details: {'step': step + 1, 'prompt_characters': prompt.length, 'screen_text_characters': screenContent.length, 'screenshot_status': screenshotStatus}));
       developer.log('=== AI PROMPT ===\n$prompt', name: 'PrivateAgent');
 
       // 3. Get AI response — races against cancel signal so Stop works immediately
       String response;
       try {
         _cancelCompleter = Completer<void>();
+        final plannerStartedAt = DateTime.now();
+        unawaited(DiagnosticLogger.instance.log('ANDROID_AUTOMATION', 'UI_PLANNER_REQUEST_SENT', traceId: traceId, status: 'SENT', details: {'step': step + 1}));
         final aiFuture = _aiService.sendTaskMessage(_taskSystemPrompt, prompt);
 
         // Race: whichever finishes first wins
@@ -443,6 +449,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the visual summary, the text du
 
         final aiResponse = result as AiResponse;
         response = aiResponse.content;
+        unawaited(DiagnosticLogger.instance.log('ANDROID_AUTOMATION', 'UI_PLANNER_RESPONSE_RECEIVED', traceId: traceId, status: 'RECEIVED', durationMs: DateTime.now().difference(plannerStartedAt).inMilliseconds, details: {'step': step + 1, 'response_characters': response.length, 'response_preview': response.length > 1200 ? response.substring(0, 1200) : response}));
         totalTokens += aiResponse.totalTokens;
 
         developer.log(
@@ -590,6 +597,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the visual summary, the text du
         name: 'PrivateAgent',
       );
 
+      unawaited(DiagnosticLogger.instance.log('ANDROID_AUTOMATION', 'UI_ACTION_PARSED', traceId: traceId, status: 'SUCCESS', details: {'step': step + 1, 'action': action, 'is_complete': isComplete}));
       _report('Step ${step + 1}: $reasoning');
 
       sameActionCount = action == lastAction ? sameActionCount + 1 : 1;
@@ -766,6 +774,7 @@ Step ${step + 1}/${_aiService.maxSteps}. Look at the visual summary, the text du
           actionResult = 'Ação desconhecida: $action';
       }
 
+      unawaited(DiagnosticLogger.instance.log('ANDROID_AUTOMATION', 'UI_ACTION_EXECUTION_RESULT', traceId: traceId, status: success ? 'SUCCESS' : 'FAILED', details: {'step': step + 1, 'action': action, 'result': actionResult.length > 1200 ? actionResult.substring(0, 1200) : actionResult}));
       developer.log(
         '=== NATIVE EXECUTION RESULT ===\n$actionResult',
         name: 'PrivateAgent',

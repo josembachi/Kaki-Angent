@@ -8,6 +8,7 @@ import '../models/agent_action.dart';
 import '../services/ai_service.dart';
 import '../services/action_handler.dart';
 import '../services/live_voice_service.dart';
+import '../services/diagnostic_logger.dart';
 import '../services/visual_memory_service.dart';
 import '../services/speech_friendly_text.dart';
 import '../widgets/message_bubble.dart';
@@ -59,6 +60,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final List<ChatMessage> _messages = [];
   bool _isLoading = false;
   bool _isListening = false;
+  String _activityStatus = '';
+  final List<String> _activityEvents = [];
 
   // Scroll-to-bottom: show the ↓ button only when the user scrolled up
   bool _showScrollDown = false;
@@ -130,6 +133,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _initServices() async {
+    // Subscrever primeiro: o serviço nativo pode emitir eventos enquanto os
+    // restantes serviços estão a inicializar.
+    _liveSubscription ??= _liveVoiceService.events.listen(
+      _handleLiveEvent,
+      onError: (Object error, StackTrace stack) {
+        developer.log('Live voice event stream failed', error: error, stackTrace: stack);
+        if (mounted) setState(() => _liveStatus = 'Ligação de voz interrompida.');
+      },
+    );
+    _callkitSubscription ??= FlutterCallkitIncoming.onEvent.listen(
+      _handleCallkitEvent,
+    );
+
     await _aiService.init();
     await _notificationService.requestPermission();
     await _telegramService.init();
@@ -165,10 +181,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       onIncomingAction: _handleGuiAction,
     );
 
-    _liveSubscription = _liveVoiceService.events.listen(_handleLiveEvent);
-    _callkitSubscription = FlutterCallkitIncoming.onEvent.listen(
-      _handleCallkitEvent,
-    );
     final running = await _liveVoiceService.isServiceRunning();
     if (mounted) {
       setState(() {
@@ -179,21 +191,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   /// Abre o ecrã de chamada full-screen na mesma app.
-  void _openCallScreen({required bool isLive}) {
-    // Inicia mic + serviços de chamada
-    if (isLive) {
-      _liveVoiceService.startLiveSession();
+  Future<void> _openCallScreen({required bool isLive}) async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'CALL_SCREEN_OPEN_REQUESTED', details: {'mode': isLive ? 'live' : 'listen'}));
+    // Só avançar quando o serviço nativo confirmar que recebeu o pedido de arranque.
+    if (mounted) {
       setState(() {
-        _isLive = true;
-        _liveStatus = 'Chamada ativa • Ouvindo...';
-      });
-    } else {
-      _liveVoiceService.startCallkitListen();
-      setState(() {
-        _isListening = true;
-        _liveStatus = 'Chamada ativa • Ouvindo...';
+        _liveStatus = 'A iniciar microfone...';
       });
     }
+    final started = isLive
+        ? await _liveVoiceService.startLiveSession()
+        : await _liveVoiceService.startCallkitListen();
+    if (!started) {
+      if (mounted) {
+        setState(() {
+          _isLive = false;
+          _isListening = false;
+          _liveStatus = 'Não foi possível iniciar o serviço de voz.';
+        });
+      }
+      await _endCallKit(silent: true);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _isLive = isLive;
+      _isListening = !isLive;
+      _liveStatus = 'Serviço iniciado. A preparar microfone...';
+    });
     Navigator.push(
       context,
       PageRouteBuilder(
@@ -232,7 +257,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final extra = event.body is Map ? event.body['extra'] as Map? : null;
           final isLive = extra?['isLive'] == true;
           // Abre o CallScreen na mesma app (sem nova aba) — mic + timer + UI
-          _openCallScreen(isLive: isLive);
+          await _openCallScreen(isLive: isLive);
         }
         break;
       case Event.actionCallDecline:
@@ -302,8 +327,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case 'session_started':
         setState(() {
           _isLive = true;
-          _liveStatus = 'Live iniciado.';
+          _liveStatus = 'Live iniciado. A preparar microfone...';
           _isMuted = event['muted'] == true;
+        });
+        break;
+      case 'microphone_ready':
+        setState(() {
+          _liveStatus = 'A ouvir...';
         });
         break;
       case 'session_stopped':
@@ -369,7 +399,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case 'speech_error':
         setState(() {
           _isListening = false;
-          _liveStatus = 'Erro no microfone.';
+          _liveStatus = 'Erro no microfone: ' + (event['code']?.toString() ?? 'falha desconhecida');
         });
         break;
       case 'panic_triggered':
@@ -381,6 +411,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleLive() async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'LIVE_BUTTON_TAPPED', details: {'currently_live': _isLive}));
     if (_isLive) {
       await _stopLive();
       return;
@@ -496,74 +527,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _sendBrainDirective(String directive) async {
-    final text = directive.trim();
-    if (text.isEmpty) return;
-    if (!AutopilotService.instance.enabled) return;
-
-    if (mounted) {
-      setState(() {
-        _messages.add(
-          ChatMessage(
-            role: 'assistant',
-            content: 'CÉREBRO: objetivo ativo — $text',
-            authoredBy: 'cerebro',
-          ),
-        );
-      });
-      _scrollToBottom();
-    }
-
-    final prompt = BrainSupervisorService.buildSlavePrompt(
-      'Objetivo direto do cérebro: $text',
-      BrainSupervisorService.buildMissionRule(text),
-    );
-    final stream = _aiService.sendMessageStream(prompt).timeout(
-      const Duration(seconds: 90),
-      onTimeout: (sink) {
-        sink.addError(
-          TimeoutException(
-            'The model did not return visible text within 90 seconds.',
-          ),
-        );
-        sink.close();
-      },
-    );
-
-    String accumulated = '';
-    await for (final chunk in stream) {
-      accumulated += chunk;
-      if (mounted) {
-        setState(() {
-          _messages.add(
-            ChatMessage(
-              role: 'assistant',
-              content: accumulated,
-            ),
-          );
-        });
-        _scrollToBottom();
-      }
-    }
-
-    if (mounted && accumulated.trim().isEmpty) {
-      setState(() {
-        _messages.add(
-          ChatMessage(
-            role: 'assistant',
-            content: 'CÉREBRO: sem resposta final do escravo.',
-            authoredBy: 'cerebro',
-          ),
-        );
-      });
-      _scrollToBottom();
-    }
-
-    await _saveSession();
-  }
-
   Future<void> _sendMessage(String text) async {
     if (text.trim().isEmpty) return;
+    final traceId = 'trace_${DateTime.now().microsecondsSinceEpoch}';
+    unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'TASK_SENT_BY_USER',
+      traceId: traceId, status: 'SENT',
+      details: {'task': text.trim().length > 1000 ? text.trim().substring(0, 1000) : text.trim()}));
+    unawaited(DiagnosticLogger.instance.log('UI', 'CHAT_SEND_TAPPED',
+      traceId: traceId, details: {'characters': text.trim().length}));
 
     // Visão automática: se o usuário pergunta o que a IA vê, captura a tela
     // e injeta a descrição visual no contexto ANTES de enviar ao LLM.
@@ -586,6 +557,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _messages.add(userMessage);
       _isLoading = true;
+      _activityStatus = 'A enviar o pedido à IA...';
+      _activityEvents.clear();
     });
     _updateOverlayState();
     _textController.clear();
@@ -604,6 +577,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? '${text.trim()}\n\n[Contexto visual do ecrã agora]: $visionContext'
           : text.trim();
 
+      unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'TASK_DELIVERED_TO_AI',
+        traceId: traceId, status: 'SENT', details: {'input_characters': promptText.length}));
+      if (mounted) {
+        setState(() => _activityStatus = 'A receber resposta da IA...');
+      }
+      final aiRequestStartedAt = DateTime.now();
       final stream = _aiService
           .sendMessageStream(promptText)
           .timeout(
@@ -632,11 +611,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
       await _saveSession();
+      unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_RESPONSE_RECEIVED',
+        traceId: traceId, status: 'RECEIVED',
+        durationMs: DateTime.now().difference(aiRequestStartedAt).inMilliseconds,
+        details: {'response_characters': accumulated.length,
+          'response_preview': accumulated.length > 1200 ? accumulated.substring(0, 1200) : accumulated}));
+      if (mounted) {
+        setState(() => _activityStatus = 'A interpretar a resposta...');
+      }
 
       // Check if it's an action
       final action = _aiService.parseAction(accumulated);
 
       if (action != null) {
+        unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_ACTION_PARSED',
+          traceId: traceId, status: 'SUCCESS', details: {'action': action.action}));
         // Extract the AI's conversational text (everything outside the {...})
         // and show it in the chat — the user sees the explanation AND the execution.
         final jsonStart = accumulated.indexOf('{');
@@ -652,34 +641,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
         _scrollToBottom();
 
+        if (mounted) {
+          setState(() => _activityStatus = 'A preparar a execução: ${action.action.replaceAll('_', ' ')}');
+        }
         await _showTaskProgressOverlay('Starting: ${text.trim()}');
 
         // Execute the action (pass aiService for multi-step tasks)
+        unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'TASK_DISPATCHED_TO_EXECUTOR',
+          traceId: traceId, status: 'DISPATCHED', details: {'action': action.action}));
         final result = await _actionHandler.execute(
           action,
           aiService: _aiService,
+          traceId: traceId,
           onProgress: (msg) {
             developer.log('Task progress: $msg', name: 'PrivateAgent');
             _sendOverlayEvent('OVERLAY_PROGRESS', msg);
-            if (mounted) {
-              setState(() {
-                // Relatórios de comandos Termux (▶️/✅/❌) sem prefixo ⏳
-                final isTermuxReport =
-                    msg.startsWith('▶️') ||
-                    msg.startsWith('✅') ||
-                    msg.startsWith('❌');
-                _messages.add(
-                  ChatMessage(
-                    role: 'assistant',
-                    content: isTermuxReport ? msg : '⏳ $msg',
-                  ),
-                );
-              });
-              _scrollToBottom();
-            }
+            _recordActivity(msg);
           },
         );
 
+        unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'EXECUTION_RESULT_RETURNED_TO_CHAT',
+          traceId: traceId, status: result.success ? 'SUCCESS' : 'FAILED',
+          details: {'action': action.action, 'result_characters': (result.details ?? '').length,
+            'result_preview': (result.details ?? '').length > 1200 ? result.details!.substring(0, 1200) : (result.details ?? '')}));
         setState(() {
           _messages.add(
             ChatMessage(
@@ -697,6 +681,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
 
         // Relatório completo no chat — IA resume o resultado da tarefa executada
+        if (mounted) {
+          setState(() => _activityStatus = 'A verificar o resultado e a preparar o relatório...');
+        }
         try {
           final reportPrompt =
               '''
@@ -705,13 +692,25 @@ Ação executada: ${action.action}
 Resultado (sucesso=${result.success}):
 ${result.details ?? '(sem detalhes)'}
 
+Se o resultado contiver logs de diagnóstico (JSON com timestamp, trace_id, module, event, status e details), trata-o como evidência técnica da execução. Reconstrói a sequência cronológica usando os eventos e não inventes etapas ausentes. Identifica o destino (Termux, Kali Linux, automação Android ou desconhecido), comandos e códigos de saída quando disponíveis, se o output chegou ao terminal e se foi devolvido à IA para análise. Distingue explicitamente sucesso confirmado, falha confirmada e etapa sem confirmação nos logs. Se não houver logs suficientes, diz exactamente o que não foi possível confirmar.
+
 Responde ao utilizador em português natural, sem símbolos nem emojis, com um relatório curto e claro do que aconteceu:
 - O que foi feito
 - Resultado principal (inclui trechos importantes do output se houver)
 - Se falhou, explica o motivo e sugere correção
 Escreve SEMPRE o relatório com acentuação e cedilhas corretas (ex.: ação, execução, conclusão, não, já, você).
 Não uses JSON. Responde apenas texto.''';
+          unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'EXECUTION_RESULT_SENT_TO_AI_FOR_ANALYSIS',
+            traceId: traceId, status: 'SENT',
+            details: {'success': result.success, 'result_characters': (result.details ?? '').length,
+              'result_preview': (result.details ?? '').length > 1200 ? result.details!.substring(0, 1200) : (result.details ?? '')}));
+          final reportStartedAt = DateTime.now();
           final report = await _aiService.sendMessage(reportPrompt);
+          unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_ANALYSIS_RESPONSE_RECEIVED',
+            traceId: traceId, status: report.trim().isNotEmpty ? 'RECEIVED' : 'EMPTY',
+            durationMs: DateTime.now().difference(reportStartedAt).inMilliseconds,
+            details: {'report_characters': report.trim().length,
+              'report_preview': report.trim().length > 1500 ? report.trim().substring(0, 1500) : report.trim()}));
           if (mounted && report.trim().isNotEmpty) {
             setState(() {
               _messages.add(
@@ -719,11 +718,15 @@ Não uses JSON. Responde apenas texto.''';
               );
             });
             _scrollToBottom();
+            unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'PERSONALIZED_REPORT_RENDERED_IN_CHAT',
+              traceId: traceId, status: 'SUCCESS', details: {'message_characters': report.trim().length}));
             await _liveVoiceService.speakText(
               SpeechFriendly.toSpeechFriendly(report.trim()),
             );
           }
         } catch (e) {
+          unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_RESULT_ANALYSIS_FAILED',
+            traceId: traceId, level: 'ERROR', status: 'FAILED', details: {'error': e.toString()}));
           developer.log('Relatório falhou: $e', name: 'PrivateAgent');
         }
 
@@ -744,6 +747,8 @@ Não uses JSON. Responde apenas texto.''';
         }
         await _saveSession();
       } else {
+        unawaited(DiagnosticLogger.instance.log('CHAT_FLOW', 'AI_TEXT_RESPONSE_RENDERED',
+          traceId: traceId, status: 'SUCCESS', details: {'response_characters': accumulated.length}));
         if (AutopilotService.instance.enabled) {
           final candidateText = accumulated.trim();
           if (BrainSupervisorService.shouldTriggerNextDirective(candidateText)) {
@@ -759,6 +764,7 @@ Não uses JSON. Responde apenas texto.''';
               }
 
               if (mounted) {
+                _recordActivity('Cérebro: nova instrução recebida.');
                 setState(() {
                   _messages.add(
                     ChatMessage(
@@ -844,6 +850,8 @@ Não uses JSON. Responde apenas texto.''';
       if (mounted) {
         setState(() {
           _isLoading = false;
+          _activityStatus = '';
+          _activityEvents.clear();
         });
         _scrollToBottom();
         _updateOverlayState();
@@ -1137,6 +1145,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
   }
 
   Future<void> _toggleVoice() async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'VOICE_BUTTON_TAPPED', details: {'live': _isLive, 'listening': _isListening}));
     // Chamada tipo ChatGPT — abre CallScreen DIRETO (sem depender da notificação CallKit)
     if (_isLive) {
       await _liveVoiceService.toggleMute();
@@ -1148,8 +1157,8 @@ emojis, correct accents. If everything went well, reply exactly: OK
       setState(() => _isListening = false);
       return;
     }
-    // Abre ecrã de chamada imediatamente — mic inicia dentro do CallScreen
-    _openCallScreen(isLive: false);
+    // Aguarda a confirmação do serviço antes de abrir a interface de chamada.
+    await _openCallScreen(isLive: false);
   }
 
   void _onTextChanged() {
@@ -1161,6 +1170,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
   /// Mudo das respostas de voz da IA (indica estado local e envia ao serviço).
   Future<void> _toggleOutputMute() async {
     final next = !_outputMuted;
+    unawaited(DiagnosticLogger.instance.log('UI', 'OUTPUT_MUTE_TOGGLED', details: {'muted': next}));
     setState(() => _outputMuted = next);
     await _liveVoiceService.setOutputMuted(next);
   }
@@ -1168,6 +1178,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
   /// Ditado estilo WhatsApp (press-and-hold): precionar grava; largar envia.
   /// O envio acontece via speech_final publicado pelo serviço ao parar (release).
   Future<void> _micPressed() async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'MIC_BUTTON_PRESSED'));
     if (_isLoading) return;
     final session = ++_micSession;
     if (_isListening) {
@@ -1198,6 +1209,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
   }
 
   Future<void> _micReleased() async {
+    unawaited(DiagnosticLogger.instance.log('UI', 'MIC_BUTTON_RELEASED'));
     // Invalida qualquer arranque pendente (toque/largada rápida).
     _micSession++;
     await _liveVoiceService.stopSingleListen();
@@ -1412,7 +1424,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
               await Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => MonitorScreen(onBrainOrder: _sendBrainDirective),
+                  builder: (_) => const MonitorScreen(),
                 ),
               );
             },
@@ -1485,11 +1497,12 @@ emojis, correct accents. If everything went well, reply exactly: OK
             children: [
               // Cabeçalho hacker com monitorização em tempo real
               HackerHeader(
+                compact: true,
                 onTap: () async {
                   await Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => MonitorScreen(onBrainOrder: _sendBrainDirective),
+                      builder: (_) => const MonitorScreen(),
                     ),
                   );
                 },
@@ -1569,8 +1582,8 @@ emojis, correct accents. If everything went well, reply exactly: OK
                                   controller: _scrollController,
                                   physics: const BouncingScrollPhysics(),
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 8,
+                                    horizontal: 10,
+                                    vertical: 6,
                                   ),
                                   itemCount: _messages.length,
                                   itemBuilder: (context, index) {
@@ -1630,77 +1643,18 @@ emojis, correct accents. If everything went well, reply exactly: OK
                         ],
                       ),
                     ),
-                    VoiceBufferMeter(
-                      isSpeaking: _isSpeaking,
-                      isListening: _isListening,
-                      outputMuted: _outputMuted,
-                      onToggleMute: _toggleOutputMute,
-                    ),
+                    if (_isLive || _isListening || _isSpeaking || _outputMuted)
+                      VoiceBufferMeter(
+                        isSpeaking: _isSpeaking,
+                        isListening: _isListening,
+                        outputMuted: _outputMuted,
+                        onToggleMute: _toggleOutputMute,
+                      ),
                   ],
                 ),
               ),
 
-              // Think loading indicator
-              if (_isLoading)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.start,
-                    children: [
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            Colors.indigoAccent,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Thinking...',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark
-                              ? const Color(0xFF9E9BAC)
-                              : const Color(0xFF6C6A7C),
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton.icon(
-                        onPressed: () {
-                          _actionHandler.cancelTask();
-                          setState(() {
-                            _isLoading = false;
-                          });
-                        },
-                        icon: const Icon(
-                          Icons.stop_circle_rounded,
-                          size: 16,
-                          color: Colors.redAccent,
-                        ),
-                        label: const Text(
-                          'Stop',
-                          style: TextStyle(
-                            color: Colors.redAccent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              if (_isLoading) _buildActivityPanel(),
 
               // Custom Input bar
               _buildInputBar(isDark),
@@ -2294,10 +2248,84 @@ emojis, correct accents. If everything went well, reply exactly: OK
     );
   }
 
+  void _recordActivity(String message) {
+    final clean = message.trim();
+    if (clean.isEmpty || !mounted) return;
+    setState(() {
+      _activityStatus = clean;
+      _activityEvents.add(clean);
+      if (_activityEvents.length > 4) _activityEvents.removeAt(0);
+    });
+  }
+
+  Widget _buildActivityPanel() {
+    final accent = Theme.of(context).colorScheme.primary;
+    final muted = Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62);
+    final recent = _activityEvents.skip(_activityEvents.length > 3 ? _activityEvents.length - 3 : 0);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 15,
+                height: 15,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(accent),
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  _activityStatus.isEmpty ? 'A processar pedido...' : _activityStatus,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Cancelar tarefa em execução',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                onPressed: _actionHandler.isTaskRunning
+                    ? () {
+                        _actionHandler.cancelTask();
+                        _recordActivity('Cancelamento solicitado...');
+                      }
+                    : null,
+                icon: const Icon(Icons.stop_circle_outlined, color: Colors.redAccent, size: 20),
+              ),
+            ],
+          ),
+          if (_activityEvents.length > 1)
+            ...recent.map((event) => Padding(
+              padding: const EdgeInsets.only(left: 24, top: 2),
+              child: Text(
+                event,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10, color: muted),
+              ),
+            )),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInputBar(bool isDark) {
     final hasText = _textController.text.trim().isNotEmpty;
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
       decoration: const BoxDecoration(color: Colors.transparent),
       child: Row(
         children: [
@@ -2372,13 +2400,16 @@ emojis, correct accents. If everything went well, reply exactly: OK
                   Expanded(
                     child: TextField(
                       controller: _textController,
+                      minLines: 1,
+                      maxLines: 4,
+                      keyboardType: TextInputType.multiline,
                       style: const TextStyle(fontSize: 14),
                       decoration: InputDecoration(
                         hintText: _isListening
                             ? (_currentTranscript.isNotEmpty
                                   ? _currentTranscript
                                   : 'Falando… solta para enviar')
-                            : 'Type a command...',
+                            : 'Escreve uma mensagem ou dá uma ordem...',
                         hintStyle: TextStyle(
                           fontSize: 13,
                           color: isDark ? Colors.grey[600] : Colors.grey[400],
@@ -2432,22 +2463,45 @@ emojis, correct accents. If everything went well, reply exactly: OK
                             ),
                         ],
                       ),
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          customBorder: const CircleBorder(),
-                          // Press-and-hold: precionar grava, largar envia.
-                          onTapDown: _isLoading ? null : (_) => _micPressed(),
-                          onTapUp: _isLoading ? null : (_) => _micReleased(),
-                          onTapCancel: _isLoading ? null : _micReleased,
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Icon(
-                              _isListening
-                                  ? Icons.mic_rounded
-                                  : Icons.mic_none_rounded,
-                              size: 16,
-                              color: Colors.white,
+                      child: SizedBox(
+                        // Área de toque fixa e generosa: o botão pode crescer
+                        // sem perder o tracking do dedo durante a gravação.
+                        width: 72,
+                        height: 72,
+                        child: Center(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            // Press-and-hold: pressionar grava, largar envia.
+                            onTapDown: _isLoading ? null : (_) => _micPressed(),
+                            onTapUp: _isLoading ? null : (_) => _micReleased(),
+                            onTapCancel: _isLoading ? null : _micReleased,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              curve: Curves.easeOutCubic,
+                              width: _isListening ? 64 : 48,
+                              height: _isListening ? 64 : 48,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _isListening
+                                    ? Colors.redAccent
+                                    : Theme.of(context).colorScheme.primary,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  if (_isListening)
+                                    BoxShadow(
+                                      color: Colors.redAccent.withOpacity(0.42),
+                                      blurRadius: 16,
+                                      spreadRadius: 4,
+                                    ),
+                                ],
+                              ),
+                              child: Icon(
+                                _isListening
+                                    ? Icons.mic_rounded
+                                    : Icons.mic_none_rounded,
+                                size: _isListening ? 24 : 20,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ),

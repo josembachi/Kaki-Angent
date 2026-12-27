@@ -8,6 +8,7 @@ import 'kali_bridge_service.dart';
 import 'terminal_service.dart';
 import 'notification_service.dart';
 import 'task_history_logger.dart';
+import 'diagnostic_logger.dart';
 
 /// Executor autónomo de comandos Termux/Kali — ZERO dependência de accessibility.
 ///
@@ -22,6 +23,7 @@ class CommandTaskExecutor {
   final NotificationService _notificationService = NotificationService();
 
   final void Function(String message)? onProgress;
+  final String? traceId;
 
   bool _cancelled = false;
   Completer<void>? _cancelCompleter;
@@ -31,6 +33,7 @@ class CommandTaskExecutor {
     required TermuxBridgeService termuxBridge,
     required KaliBridgeService kaliBridge,
     this.onProgress,
+    this.traceId,
   })  : _aiService = aiService,
         _termuxBridge = termuxBridge,
         _kaliBridge = kaliBridge;
@@ -161,23 +164,25 @@ NEVER output anything other than the JSON object.
         ? TerminalTarget.kali
         : TerminalTarget.termux;
 
-    terminal.logCmd(terminalTarget, cmd);
+    unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'MULTISTEP_COMMAND_ROUTED', traceId: traceId, status: 'DISPATCHED', details: {'target': target.toUpperCase(), 'command': cmd.length > 1000 ? cmd.substring(0, 1000) : cmd}));
+    terminal.logCmd(terminalTarget, cmd, traceId: traceId);
 
     try {
       final Map<String, dynamic> result;
       if (target == 'kali') {
-        result = await _kaliBridge.executeCommand(cmd);
+        result = await _kaliBridge.executeCommand(cmd, traceId: traceId);
       } else {
-        result = await _termuxBridge.executeCommand(cmd);
+        result = await _termuxBridge.executeCommand(cmd, isCancellationRequested: () => _cancelled, traceId: traceId);
       }
 
       final status = result['status']?.toString() ?? 'error';
       final output = result['output']?.toString() ?? '';
       final returnCode = (result['return_code'] as num?)?.toInt();
 
-      terminal.logOutput(terminalTarget, output);
+      unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'MULTISTEP_COMMAND_RESULT_RECEIVED', traceId: traceId, status: status.toUpperCase(), details: {'target': target.toUpperCase(), 'output_characters': output.length, 'output_preview': output.length > 1200 ? output.substring(0, 1200) : output, 'return_code': returnCode}));
+      terminal.logOutput(terminalTarget, output, traceId: traceId);
       terminal.logResult(terminalTarget,
-          status: status, returnCode: returnCode);
+          status: status, returnCode: returnCode, traceId: traceId);
 
       CommandMemoryService.instance.logStep(
         command: cmd,
@@ -215,6 +220,7 @@ NEVER output anything other than the JSON object.
   // ── Loop principal ──────────────────────────────────────────────────
   Future<String> execute(String userGoal) async {
     _cancelled = false;
+    unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'MULTISTEP_TASK_STARTED', traceId: traceId, status: 'STARTED', details: {'goal': userGoal.length > 1000 ? userGoal.substring(0, 1000) : userGoal}));
     _report('Iniciando tarefa de comandos: $userGoal');
 
     final results = <CommandResult>[];
@@ -254,9 +260,12 @@ Decide the next commands to achieve the goal. If all steps are done, set is_comp
 Write reasoning and "report" in Portuguese with correct accents and cedillas (á, ç, é, ã, ó...). Never omit accents.''';
 
       // 2. Pedir à IA
+      unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'COMMAND_RESULTS_INCLUDED_IN_AI_CONTEXT', traceId: traceId, status: 'INCLUDED', details: {'step': step + 1, 'previous_results': results.length, 'context_characters': prompt.length, 'latest_output_preview': results.isEmpty ? '' : (results.last.output.length > 800 ? results.last.output.substring(0, 800) : results.last.output)}));
       String response;
       try {
         _cancelCompleter = Completer<void>();
+        unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'PLANNER_REQUEST_SENT', traceId: traceId, status: 'SENT', details: {'step': step + 1, 'prompt_characters': prompt.length}));
+        final plannerStartedAt = DateTime.now();
         final aiFuture =
             _aiService.sendTaskMessage(_systemPrompt, prompt);
 
@@ -271,14 +280,17 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
 
         final aiResponse = result as AiResponse;
         response = aiResponse.content;
+        unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'PLANNER_RESPONSE_RECEIVED', traceId: traceId, status: 'RECEIVED', durationMs: DateTime.now().difference(plannerStartedAt).inMilliseconds, details: {'step': step + 1, 'response_characters': response.length, 'response_preview': response.length > 1200 ? response.substring(0, 1200) : response}));
         totalTokens += aiResponse.totalTokens;
       } catch (e) {
+        unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'PLANNER_REQUEST_FAILED', traceId: traceId, level: 'ERROR', status: 'FAILED', details: {'step': step + 1, 'error': e.toString()}));
         _report('Erro na IA: $e');
         break;
       }
 
       // 3. Parse da resposta
       final parsed = _parseAiResponse(response);
+      unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'PLANNER_RESPONSE_PARSED', traceId: traceId, status: parsed == null ? 'INVALID' : 'SUCCESS', details: {'step': step + 1, 'commands': parsed?['commands'] is List ? (parsed!['commands'] as List).length : 0, 'is_complete': parsed?['is_complete'] == true, 'report_preview': (parsed?['report'] ?? '').toString().substring(0, (parsed?['report'] ?? '').toString().length > 800 ? 800 : (parsed?['report'] ?? '').toString().length)}));
       if (parsed == null) {
         consecutiveParseFails++;
         if (consecutiveParseFails >= 3) {
@@ -333,6 +345,7 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
         _report('▶️ ${tgt.toUpperCase()}: $cmd');
         final cmdResult = await _executeSingleCommand(cmd, tgt);
         results.add(cmdResult);
+        unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'COMMAND_RESULT_RETURNED_TO_PLANNER_CONTEXT', traceId: traceId, status: cmdResult.status.toUpperCase(), details: {'target': tgt.toUpperCase(), 'return_code': cmdResult.returnCode, 'output_characters': cmdResult.output.length}));
 
         final preview = cmdResult.output.length > 200
             ? '${cmdResult.output.substring(0, 200)}...'
@@ -408,6 +421,7 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
             ? '$finalReasoning\n\n$summary'
             : summary);
 
+    unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'MULTISTEP_TASK_FINISHED', traceId: traceId, status: isComplete ? 'COMPLETED' : 'INCOMPLETE', details: {'commands_executed': results.length, 'report_characters': report.length, 'report_preview': report.length > 1500 ? report.substring(0, 1500) : report}));
     _report('Tarefa concluída.');
 
     await _notificationService.showTaskCompleteNotification(
