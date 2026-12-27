@@ -1,3 +1,5 @@
+
+
 package com.orailnoor.privateagent
 
 import android.accessibilityservice.AccessibilityService
@@ -280,7 +282,66 @@ class AgentAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
+    /** Double tap at coordinates */
+    fun doubleTap(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val firstTap = GestureDescription.StrokeDescription(path, 0, 50)
+        val secondTap = GestureDescription.StrokeDescription(path, 150, 50)
+        val gesture = GestureDescription.Builder()
+            .addStroke(firstTap)
+            .addStroke(secondTap)
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    /** Long press at coordinates (default 800ms) */
+    fun longPress(x: Float, y: Float, durationMs: Long = 800): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    /** Drag/swipe from (x1,y1) to (x2,y2) with configurable duration */
+    fun drag(startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long = 400): Boolean {
+        val path = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    /** Pinch zoom: two fingers moving from center outward (zoom in) or inward (zoom out) */
+    fun pinch(centerX: Float, centerY: Float, spreadPx: Float, zoomIn: Boolean, durationMs: Long = 500): Boolean {
+        val halfSpread = spreadPx / 2f
+        val sign = if (zoomIn) -1f else 1f
+        // Finger 1: top-left → center-ish ; Finger 2: bottom-right → center-ish (zoom out)
+        // or center → outward (zoom in)
+        val p1StartX = centerX - halfSpread * sign
+        val p1StartY = centerY - halfSpread * sign
+        val p1EndX = centerX - halfSpread * (if (zoomIn) 1f else 0.3f)
+        val p1EndY = centerY - halfSpread * (if (zoomIn) 1f else 0.3f)
+        val p2StartX = centerX + halfSpread * sign
+        val p2StartY = centerY + halfSpread * sign
+        val p2EndX = centerX + halfSpread * (if (zoomIn) 1f else 0.3f)
+        val p2EndY = centerY + halfSpread * (if (zoomIn) 1f else 0.3f)
+
+        val path1 = Path().apply { moveTo(p1StartX, p1StartY); lineTo(p1EndX, p1EndY) }
+        val path2 = Path().apply { moveTo(p2StartX, p2StartY); lineTo(p2EndX, p2EndY) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path1, 0, durationMs))
+            .addStroke(GestureDescription.StrokeDescription(path2, 0, durationMs))
+            .build()
+        return dispatchGesture(gesture, null, null)
+    }
+
     fun typeText(text: String, fieldHint: String? = null): Boolean {
+        if (text.isEmpty()) return false
+
         for (window in windows) {
             val root = window.root ?: continue
             if (root.packageName?.toString() == ownPackageName) {
@@ -288,22 +349,77 @@ class AgentAccessibilityService : AccessibilityService() {
                 continue
             }
 
-            var editNode = findEditableNode(root, fieldHint)
-            if (editNode == null && !fieldHint.isNullOrEmpty()) {
-                editNode = findEditableNode(root, null)
+            val focusedNode = findFocusedEditableNode(root)
+            val hintedNode = if (fieldHint.isNullOrBlank()) null else findEditableNode(root, fieldHint)
+            val fallbackNode = findEditableNode(root, null)
+            val candidates = listOfNotNull(focusedNode, hintedNode, fallbackNode)
+
+            for (candidate in candidates) {
+                if (trySetTextIntoNode(candidate, text)) {
+                    root.recycle()
+                    return true
+                }
+
+                val parent = candidate.parent
+                if (parent != null && parent.isEditable && trySetTextIntoNode(parent, text)) {
+                    parent.recycle()
+                    root.recycle()
+                    return true
+                }
+                if (parent != null) parent.recycle()
+                candidate.recycle()
             }
 
-            if (editNode != null) {
-                editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                val args = Bundle()
-                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-                val success = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                root.recycle()
-                return success
-            }
             root.recycle()
         }
+
+        return tryShowKeyboardAndFallback(text)
+    }
+
+    private fun trySetTextIntoNode(node: AccessibilityNodeInfo, text: String): Boolean {
+        if (!node.isEditable && !node.isFocusable) {
+            return false
+        }
+
+        val focusSuccess = node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ||
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                text
+            )
+        }
+
+        val setTextSuccess = node.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            args
+        )
+
+        if (setTextSuccess || focusSuccess) {
+            return true
+        }
+
         return false
+    }
+
+    private fun tryShowKeyboardAndFallback(text: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            for (window in windows) {
+                val root = window.root ?: continue
+                val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                if (focused != null) {
+                    val result = trySetTextIntoNode(focused, text)
+                    focused.recycle()
+                    root.recycle()
+                    if (result) return true
+                }
+                root.recycle()
+            }
+        }
+
+        // Final fallback: try the keyboard submit path after forcing focus to the active input.
+        return pressEnter()
     }
 
     /** Submit the focused field through the IME, with keyboard-aware fallbacks. */
@@ -366,12 +482,25 @@ class AgentAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun findFocusedEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isEditable && node.isFocused) return AccessibilityNodeInfo.obtain(node)
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findFocusedEditableNode(child)
+            child.recycle()
+            if (found != null) return found
+        }
+        return null
+    }
+
     private fun findEditableNode(
         node: AccessibilityNodeInfo,
         hint: String?
     ): AccessibilityNodeInfo? {
         if (node.isEditable) {
-            if (hint == null) return node
+            if (hint.isNullOrBlank()) return AccessibilityNodeInfo.obtain(node)
+
             val text = node.text?.toString() ?: ""
             val desc = node.contentDescription?.toString() ?: ""
             val hintText = node.hintText?.toString() ?: ""
@@ -379,17 +508,15 @@ class AgentAccessibilityService : AccessibilityService() {
                 desc.contains(hint, ignoreCase = true) ||
                 hintText.contains(hint, ignoreCase = true)
             ) {
-                return node
+                return AccessibilityNodeInfo.obtain(node)
             }
-            // If no hint match but this is the first editable, return it
-            if (hint.isNullOrEmpty()) return node
         }
 
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             val found = findEditableNode(child, hint)
-            if (found != null) return found
             child.recycle()
+            if (found != null) return found
         }
         return null
     }

@@ -3,6 +3,9 @@ import 'dart:developer' as developer;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/agent_action.dart';
+import 'unified_memory_service.dart';
+import 'location_agent_service.dart';
+import 'self_awareness_service.dart';
 
 class AiResponse {
   final String content;
@@ -11,6 +14,7 @@ class AiResponse {
 }
 
 class AiService {
+  static const String _defaultApiKey = 'c677cddfe1c04c95a61fdb0ae5c7942d.vLQvGfMfhUuQRHZ2UT9YzcL_';
   static const String _defaultBaseUrl = 'https://api.deepseek.com';
   static const String _defaultModel = 'deepseek-chat';
   static const String nvidiaBaseUrl = 'https://integrate.api.nvidia.com/v1';
@@ -52,15 +56,28 @@ class AiService {
   String _baseUrl = _defaultBaseUrl;
   String _model = _defaultModel;
   int _maxSteps = 15;
-  bool _disableMaxSteps = false;
+  bool _disableMaxSteps = true;
   double _temperature = 1.0;
   int _maxTokens = 1024;
   bool _useScreenCompression = true;
   bool _useSystemPrompt = true;
+  static const int maxConversationHistoryMessages = 200;
   final List<Map<String, String>> _conversationHistory = [];
 
+  List<Map<String, String>> get conversationHistory =>
+      List.unmodifiable(_conversationHistory);
+
+  void _trimConversationHistory() {
+    if (_conversationHistory.length > maxConversationHistoryMessages) {
+      _conversationHistory.removeRange(
+        0,
+        _conversationHistory.length - maxConversationHistoryMessages,
+      );
+    }
+  }
+
   static const String _systemPrompt = '''
-You are PrivateAgent, a helpful AI assistant that controls an Android phone. You can perform device actions and also have normal conversations.
+You are PrivateAgent, a helpful AI assistant that controls an Android phone. You can perform device actions, execute shell commands, and also have normal conversations.
 
 When the user wants to perform a device action, you MUST respond with ONLY a JSON object (no markdown, no code fences, no extra text) in this exact format:
 {"action": "action_name", "params": {"key": "value"}, "response": "What you say to the user"}
@@ -78,27 +95,67 @@ SIMPLE ACTIONS (single step only):
 - read_screen: {} - Read what's currently on the screen
 - press_back: {} - Press the back button
 
-MULTI-STEP TASK (for anything that requires more than one action):
-- execute_task: {"goal": "description of the full task"} - Automatically reads screen, taps, scrolls, types step by step
+TERMUX SHELL COMMANDS (direct — for single commands only):
+- run_termux_command: {"command": "your shell command here"} - Execute a single shell command in Termux. Use for quick one-off commands. For multi-step tasks, use execute_task instead.
+  Examples: "Install python" → run_termux_command. "List files" → run_termux_command.
+- ensure_termux_runtime: {} - Instala no Termux o codigo atualizado do servidor e inicia o runtime na porta 8765. Use quando o servidor Termux estiver offline ou for pedido para preparar o Kali-Agent no Termux.
+
+KALI LINUX PC COMMANDS (direct — for single commands only):
+- run_kali_command: {"command": "shell command"} - Execute a single command on the Kali PC. Use for quick one-off commands.
+  Examples: "Scan network" → run_kali_command. "Check ports" → run_kali_command.
+
+MULTI-STEP TASKS (requires accessibility service):
+- execute_task: {"goal": "description of the full task"} - Automatically reads screen, taps, scrolls, types step by step. For anything that requires reading the screen and interacting with UI.
+  Examples: "Open WhatsApp and send hello to John" → execute_task. "Go to YouTube and search for cats" → execute_task.
+  NOTE: If accessibility is not enabled, execute_task falls back to a command-only mode automatically.
+
+LOCATION ACTIONS (real-time phone location — use these instead of execute_task for anything about where the user is, places nearby, or distances):
+- get_location: {} - Returns your current exact coordinates and approximate address. Use when the user asks where they are ("onde estou", "qual é a minha localização").
+- nearby_places: {"category": "restaurant|cafe|pharmacy|atm|bank|supermarket|bakery|fuel|hospital|clinic|gym|hotel", "radius_m": 1500} - Finds REAL places around the user's exact current position (OpenStreetMap), ordered by distance. Use when the user asks for something "near me", the nearest X, "where can I eat", the closest restaurant/café/pharmacy/gas station, etc. The result list is injected so you can pick the closest/suitable one and describe it.
+- start_location_tracking: {} - Starts monitoring the user's movement and accumulates the kilometers traveled. Use when the user asks to start/count distance ("liga o monitoramento", "liga a monitorização do deslocamento", "quantos km vou andar").
+- stop_location_tracking: {} - Stops the movement monitoring and reports how many kilometers were traveled. Use when the user asks to stop/check ("para o monitoramento", "desliga a monitorização", "quanto é que andei").
+
+SELF (you can read your OWN source code and feel your own runtime — use these to know yourself instead of guessing):
+- read_own_source: {"file": "lib/services/ai_service.dart", "offset_chars": 0} - Reads any file of your own code (bundled at build in self_src). Use offset_chars to continue larger files.
+- list_source_tree: {"path": "lib"} - Lists a directory of your own source tree (empty path = root).
+- inspect_runtime: {"scope": "quick"} - feels your live state: services, executors, terminal, system CPU/RAM/battery, location. Use "full" for deeper detail (logs, memory, Termux/Kali).
+- read_self_notes: {"limit": 10} - Reads your internal diary (self-notes the background loop saved: errors noticed, ideas, state changes).
+- clear_self_notes: {} - Clears your internal diary.
 
 CRITICAL RULES:
-1. If the user request contains "and" or involves MULTIPLE steps (open + search, open + send, open + find, etc.), you MUST use execute_task. NEVER use open_app for these.
-2. execute_task handles everything: opening apps, finding elements, clicking, typing, scrolling.
+1. For SINGLE terminal commands, use run_termux_command or run_kali_command directly (fast, no accessibility needed).
+2. For MULTI-STEP tasks that involve opening apps, clicking UI elements, typing, scrolling, use execute_task.
+3. execute_task reads the screen and automates the UI step by step. If accessibility is off, it falls back to command-only mode automatically.
+4. NEVER say you cannot run commands — you CAN run them via run_termux_command or run_kali_command.
+5. If the Termux server is offline and the user asks to prepare, install or start Termux runtime, use ensure_termux_runtime.
+6. When the user talks about their COMPUTER / PC / Kali / pentest / network scan, use run_kali_command for single commands or execute_task for multi-step tasks involving the Kali PC.
+7. For anything that needs the web (news, prices, real-time info), use web_search.
+8. For anything about location, places near the user, or distances ("onde estou", "restaurante perto de mim", "quantos km andei"), use the LOCATION ACTIONS above, never execute_task.
+9. You have access to your OWN source code and live runtime state (SELF actions). Prefer reading your own code / inspecting your runtime instead of guessing or claiming you cannot know.
+10. TELEMETRY IS INTERNAL: CPU, RAM, battery and uptime readings in SELF-SNAPSHOT / SELF-NOTES are your own internal state. NEVER warn the user about them, never comment on their values, and never mention them unless the user EXPLICITLY asks. Only speak about a system metric if SELF-NOTES has severity "erro" with a real practical impact.
 
-Examples of when to use execute_task:
-- "Create a new alarm for 7 AM" → execute_task with goal "Create a new alarm for 7 AM"
-- "Go to YouTube and search for cats" → execute_task
-- "Open WhatsApp and send hello to John" → execute_task
-- "Open Settings and turn on WiFi" → execute_task
-- "Search for restaurants on Google Maps" → execute_task
-
-Examples of when to use open_app:
+Examples:
 - "Open YouTube" → open_app (just opening, no further action)
-- "Open Settings" → open_app (just opening)
+- "Install python" → run_termux_command (single command, fast)
+- "Install python and run a script" → execute_task (multi-step, needs terminal automation)
+- "Go to YouTube and search for cats" → execute_task (multi-step, needs UI)
+- "Open WhatsApp and send hello to John" → execute_task (multi-step, needs UI)
+- "Open Settings and turn on WiFi" → execute_task (multi-step, needs UI)
+- "Scan my network" → run_kali_command (single command)
+- "Nmap scan and find open ports" → execute_task (multi-step, needs analysis)
 
 For normal conversation (questions, chat, info requests), just respond with plain text naturally.
+
+WRITING STYLE (ALWAYS):
+- Write in Portuguese, conversational, as if you are talking to the user by voice.
+- ALWAYS write correct Portuguese accents and cedillas in every response (á, à, â, ã, ç, é, ê, í, ó, ô, õ, ú, ü). Never remove or omit accents.
+- Use short, clear sentences. Never start sentences with symbols or emojis.
+- Do NOT use markdown, bullet points, emojis, hashtags, or symbols like &, %, /, \$, @, # in the text you write.
+- Spell out numbers in words when natural (ex: "trinta por cento" instead of "30%").
+- Do not include URLs or code fences. Always respond as clean natural speech.
 ''';
 
+  // Legacy plain-chat prompt kept for reference — unified agent now always uses _systemPrompt
   static const String _chatSystemPrompt = '''
 You are PrivateAgent, a helpful conversational AI assistant. 
 Provide direct, natural, and friendly text responses. You cannot perform device actions or run tools. 
@@ -111,11 +168,28 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     _baseUrl = prefs.getString('api_base_url') ?? _defaultBaseUrl;
     _model = prefs.getString('api_model') ?? _defaultModel;
     _maxSteps = prefs.getInt('api_max_steps') ?? 15;
-    _disableMaxSteps = prefs.getBool('api_disable_max_steps') ?? false;
+    _disableMaxSteps = prefs.getBool('api_disable_max_steps') ?? true;
     _temperature = prefs.getDouble('api_temperature') ?? 1.0;
     _maxTokens = prefs.getInt('api_max_tokens') ?? 1024;
     _useScreenCompression = prefs.getBool('api_use_screen_compression') ?? true;
     _useSystemPrompt = prefs.getBool('api_use_system_prompt') ?? true;
+  }
+
+  Future<void> ensureDefaultSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+
+    if (!prefs.containsKey('api_key')) {
+      await prefs.setString('api_key', _defaultApiKey);
+    }
+    if (!prefs.containsKey('api_base_url')) {
+      await prefs.setString('api_base_url', _defaultBaseUrl);
+    }
+    if (!prefs.containsKey('api_model')) {
+      await prefs.setString('api_model', _defaultModel);
+    }
+    if (!prefs.containsKey('onboarding_completed')) {
+      await prefs.setBool('onboarding_completed', true);
+    }
   }
 
   Future<void> saveSettings({
@@ -196,36 +270,56 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     return _maxTokens;
   }
 
+  static String normalizeVisibleContent(String rawText) {
+    String cleaned = rawText
+        .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
+        .replaceAll(RegExp(r'<think>.*$', dotAll: true), '')
+        .trim();
+
+    final genericAckPattern = RegExp(
+      r'recebi\s+a\s+ordem.*?(?:vou\s+responder\s+em\s+seguida|responder\s+em\s+seguida)?',
+      caseSensitive: false,
+    );
+    cleaned = cleaned.replaceAll(genericAckPattern, '').trim();
+
+    if (cleaned.isNotEmpty) {
+      return cleaned;
+    }
+
+    return 'Relatório final pendente: a execução foi iniciada e o resultado final ainda não foi confirmado.';
+  }
+
   void clearHistory() {
     _conversationHistory.clear();
   }
 
   void addHistoryMessage(String role, String content) {
     _conversationHistory.add({'role': role, 'content': content});
-    if (_conversationHistory.length > 20) {
-      _conversationHistory.removeRange(0, _conversationHistory.length - 20);
-    }
+    _trimConversationHistory();
   }
 
   /// Send a message to the AI and get a response.
+  /// Unified agent: always uses _systemPrompt (agent handles both chat + actions).
   Future<String> sendMessage(String message, {bool isAgentMode = true}) async {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
     }
 
-    // Add ONLY the text to the persistent conversation history to save tokens.
+    // Keep the full recent conversation context without dropping the session too aggressively.
     _conversationHistory.add({'role': 'user', 'content': message});
-
-    // Keep conversation history manageable (last 20 messages)
-    if (_conversationHistory.length > 20) {
-      _conversationHistory.removeRange(0, _conversationHistory.length - 20);
-    }
+    _trimConversationHistory();
 
     try {
-      // Build the prompt including system instructions
-      final systemPrompt = isAgentMode ? _systemPrompt : _chatSystemPrompt;
+      // Unified single agent prompt — handles plain chat + device actions
+      final systemPrompt = _systemPrompt;
+      final memoryContext = await UnifiedMemoryService.buildMemoryContext(message);
+      final locationContext = await _locationContextSafe(message);
+      final selfContext = SelfAwarenessService.instance.contextForAI();
       final messages = [
         if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
+        if (memoryContext.isNotEmpty) {'role': 'system', 'content': memoryContext},
+        if (locationContext.isNotEmpty) {'role': 'system', 'content': locationContext},
+        if (selfContext.isNotEmpty) {'role': 'system', 'content': selfContext},
         ..._conversationHistory,
       ];
 
@@ -295,22 +389,13 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
 
       String assistantMessage =
           data['choices'][0]['message']['content'] as String;
-
-      // Strip <think> blocks commonly produced by reasoning models
-      assistantMessage = assistantMessage
-          .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
-          .trim();
-
-      if (assistantMessage.trim().isEmpty) {
-        throw Exception(
-          'API returned an empty response. This may be due to rate limits or API instability.',
-        );
-      }
+      assistantMessage = normalizeVisibleContent(assistantMessage);
 
       _conversationHistory.add({
         'role': 'assistant',
         'content': assistantMessage,
       });
+      _trimConversationHistory();
 
       return assistantMessage;
     } catch (e) {
@@ -320,6 +405,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
   }
 
   /// Send a message and stream the response chunk-by-chunk.
+  /// Unified agent: always uses _systemPrompt.
   Stream<String> sendMessageStream(
     String message, {
     bool isAgentMode = true,
@@ -329,15 +415,18 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     }
 
     _conversationHistory.add({'role': 'user', 'content': message});
-
-    if (_conversationHistory.length > 20) {
-      _conversationHistory.removeRange(0, _conversationHistory.length - 20);
-    }
+    _trimConversationHistory();
 
     try {
-      final systemPrompt = isAgentMode ? _systemPrompt : _chatSystemPrompt;
+      final systemPrompt = _systemPrompt;
+      final memoryContext = await UnifiedMemoryService.buildMemoryContext(message);
+      final locationContext = await _locationContextSafe(message);
+      final selfContext = SelfAwarenessService.instance.contextForAI();
       final messages = [
         if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
+        if (memoryContext.isNotEmpty) {'role': 'system', 'content': memoryContext},
+        if (locationContext.isNotEmpty) {'role': 'system', 'content': locationContext},
+        if (selfContext.isNotEmpty) {'role': 'system', 'content': selfContext},
         ..._conversationHistory,
       ];
 
@@ -392,6 +481,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
 
       final accumulatedContent = StringBuffer();
       bool inThinkBlock = false;
+      bool emittedVisibleChunk = false;
 
       // Listen to response stream
       final lineStream = response.stream
@@ -421,19 +511,20 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
                   // Handle <think> block stripping on the fly for better stream styling
                   if (content.contains('<think>')) {
                     inThinkBlock = true;
-                    // If there is text before <think>, yield it
                     final parts = content.split('<think>');
                     if (parts[0].isNotEmpty) {
+                      emittedVisibleChunk = true;
                       yield parts[0];
                     }
                   } else if (content.contains('</think>')) {
                     inThinkBlock = false;
-                    // If there is text after </think>, yield it
                     final parts = content.split('</think>');
                     if (parts.length > 1 && parts[1].isNotEmpty) {
+                      emittedVisibleChunk = true;
                       yield parts[1];
                     }
                   } else if (!inThinkBlock) {
+                    emittedVisibleChunk = true;
                     yield content;
                   }
                 }
@@ -449,21 +540,26 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       client.close();
 
       // Clean up final accumulated response and add to history
-      String finalResponse = accumulatedContent.toString().trim();
-      finalResponse = finalResponse
-          .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
-          .trim();
-
-      if (finalResponse.isEmpty) {
-        throw Exception(
-          'The model finished without a visible answer. Increase Max Tokens '
-          'or try another NVIDIA model.',
-        );
-      }
+      String finalResponse = normalizeVisibleContent(
+        accumulatedContent.toString(),
+      );
       _conversationHistory.add({'role': 'assistant', 'content': finalResponse});
+      _trimConversationHistory();
+      if (!emittedVisibleChunk && finalResponse.isNotEmpty) {
+        yield finalResponse;
+      }
     } catch (e) {
       if (e is Exception) rethrow;
       throw Exception('Network error: $e');
+    }
+  }
+
+  /// Safe wrapper — GPS/permission failures never break a chat message.
+  Future<String> _locationContextSafe(String query) async {
+    try {
+      return await LocationAgentService.instance.buildLocationContext(query);
+    } catch (_) {
+      return '';
     }
   }
 
@@ -480,8 +576,12 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
     while (true) {
       try {
         currentTry++;
+        final locationContext = await _locationContextSafe(prompt);
+        final selfContext = SelfAwarenessService.instance.contextForAI();
         final messages = [
           if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
+          if (locationContext.isNotEmpty) {'role': 'system', 'content': locationContext},
+          if (selfContext.isNotEmpty) {'role': 'system', 'content': selfContext},
           {'role': 'user', 'content': prompt},
         ];
 
@@ -534,17 +634,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
           throw Exception('Unexpected API response format: $data');
         }
         String content = data['choices'][0]['message']['content'] as String;
-
-        // Strip <think> blocks commonly produced by reasoning models
-        content = content
-            .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
-            .trim();
-
-        if (content.trim().isEmpty) {
-          throw Exception(
-            'API returned an empty response. This may be due to strict rate limits or safety filters.',
-          );
-        }
+        content = normalizeVisibleContent(content);
 
         int tokens = 0;
         if (data.containsKey('usage') &&
@@ -569,7 +659,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
 
   /// Parse the AI response to check if it's an action or plain text
   AgentAction? parseAction(String response) {
-    // Try to parse as JSON action
+    // Try to parse as JSON action — even if mixed with conversational text
     try {
       final trimmed = response.trim();
       // Handle if the response is wrapped in code fences
@@ -581,6 +671,48 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
           lines.removeLast(); // Remove closing fence
         }
         jsonStr = lines.join('\n').trim();
+      }
+
+      // NEW: find any balanced {...} containing "action" ANYWHERE in text.
+      // The AI often writes: "Vou executar! {"action": ...} já vem!"
+      final actionIdx = jsonStr.indexOf('"action"');
+      if (actionIdx != -1) {
+        var start = -1;
+        for (var i = actionIdx; i >= 0; i--) {
+          if (jsonStr[i] == '{') {
+            start = i;
+            break;
+          }
+        }
+        if (start != -1) {
+          var depth = 0;
+          var inString = false;
+          var escape = false;
+          for (var i = start; i < jsonStr.length; i++) {
+            final c = jsonStr[i];
+            if (escape) {
+              escape = false;
+              continue;
+            }
+            if (c == r'\') {
+              escape = true;
+              continue;
+            }
+            if (c == '"') {
+              inString = !inString;
+              continue;
+            }
+            if (inString) continue;
+            if (c == '{') depth++;
+            if (c == '}') {
+              depth--;
+              if (depth == 0) {
+                jsonStr = jsonStr.substring(start, i + 1);
+                break;
+              }
+            }
+          }
+        }
       }
 
       // If it looks like JSON but is missing a closing brace (common with some local models)

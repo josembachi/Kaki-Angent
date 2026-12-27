@@ -3,9 +3,35 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 class TaskHistoryLogger {
+  static Future<Directory> get _fallbackDirectory async {
+    final fallbackDir = Directory('${Directory.systemTemp.path}/private_agent_task_logs');
+    if (!await fallbackDir.exists()) {
+      await fallbackDir.create(recursive: true);
+    }
+    return fallbackDir;
+  }
+
+  static Future<Directory> get _documentsDirectory async {
+    try {
+      return await getApplicationDocumentsDirectory();
+    } catch (_) {
+      return _fallbackDirectory;
+    }
+  }
+
   static Future<File> get _localFile async {
-    final directory = await getApplicationDocumentsDirectory();
+    final directory = await _documentsDirectory;
     return File('${directory.path}/task_history.jsonl');
+  }
+
+  static Future<File> get backgroundObservationsFile async {
+    final directory = await _documentsDirectory;
+    return File('${directory.path}/task_observations.jsonl');
+  }
+
+  static Future<File> get backgroundErrorsFile async {
+    final directory = await _documentsDirectory;
+    return File('${directory.path}/task_errors.jsonl');
   }
 
   /// Appends a task execution record to the history file
@@ -25,6 +51,56 @@ class TaskHistoryLogger {
       await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
     } catch (e) {
       print('Failed to write task history: $e');
+    }
+  }
+
+  /// Persists a screen observation and optional screenshot for later review.
+  static Future<void> logObservation(
+    String goal,
+    String stepId,
+    String screenDump,
+    String? screenshotBase64, {
+    String? packageName,
+  }) async {
+    try {
+      final file = await backgroundObservationsFile;
+      final data = {
+        'goal': goal.trim(),
+        'step': stepId,
+        'package_name': packageName ?? 'unknown',
+        'screen_dump': screenDump,
+        'screenshot_base64': screenshotBase64 ?? '',
+        'timestamp': DateTime.now().toIso8601String(),
+      };
+      await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+    } catch (e) {
+      print('Failed to write background observation: $e');
+    }
+  }
+
+  /// Persists structured errors with the latest context so the agent can reason.
+  static Future<void> logError(
+    String goal,
+    String stepId,
+    String summary,
+    String details, {
+    String? screenshotBase64,
+    String? packageName,
+  }) async {
+    try {
+      final file = await backgroundErrorsFile;
+      final data = {
+        'goal': goal.trim(),
+        'step': stepId,
+        'package_name': packageName ?? 'unknown',
+        'summary': summary,
+        'details': details,
+        'screenshot_base64': screenshotBase64 ?? '',
+        'timestamp': DateTime.now().toIso8601String(),
+      };
+      await file.writeAsString('${jsonEncode(data)}\n', mode: FileMode.append);
+    } catch (e) {
+      print('Failed to write background error log: $e');
     }
   }
 
@@ -56,6 +132,23 @@ class TaskHistoryLogger {
       }
     } catch (e) {
       print('Failed to clear task history: $e');
+    }
+  }
+
+  /// Clears the background observation and error logs.
+  static Future<void> clearBackgroundLogs() async {
+    try {
+      final observationFile = await backgroundObservationsFile;
+      if (await observationFile.exists()) {
+        await observationFile.delete();
+      }
+
+      final errorFile = await backgroundErrorsFile;
+      if (await errorFile.exists()) {
+        await errorFile.delete();
+      }
+    } catch (e) {
+      print('Failed to clear background logs: $e');
     }
   }
 

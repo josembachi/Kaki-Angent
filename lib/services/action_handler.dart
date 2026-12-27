@@ -8,7 +8,18 @@ import 'system_control_service.dart';
 import 'shizuku_service.dart';
 import 'screen_automation_service.dart';
 import 'task_executor.dart';
+import 'command_task_executor.dart';
+import 'command_memory_service.dart';
 import 'ai_service.dart';
+import 'termux_bridge_service.dart';
+import 'kali_bridge_service.dart';
+import 'web_search_service.dart';
+import 'terminal_service.dart';
+import 'termux_bootstrap_service.dart';
+import 'location_agent_service.dart';
+import 'self_source_service.dart';
+import 'runtime_introspection_service.dart';
+import 'self_awareness_service.dart';
 
 class ActionHandler {
   final AppLauncherService _appLauncher = AppLauncherService();
@@ -18,12 +29,20 @@ class ActionHandler {
   final SystemControlService _systemControl = SystemControlService();
   final ShizukuService _shizuku = ShizukuService();
   final ScreenAutomationService _screenAutomation = ScreenAutomationService();
+  final TermuxBridgeService _termuxBridge = TermuxBridgeService();
+  final KaliBridgeService _kaliBridge = KaliBridgeService();
+  final TermuxBootstrapService _termuxBootstrap = TermuxBootstrapService();
 
   ShizukuService get shizuku => _shizuku;
   ScreenAutomationService get screenAutomation => _screenAutomation;
+  TermuxBridgeService get termuxBridge => _termuxBridge;
+  KaliBridgeService get kaliBridge => _kaliBridge;
 
-  /// The currently running task executor, if any
+  /// The currently running task executor, if any (Task A — accessibility)
   TaskExecutor? _currentExecutor;
+
+  /// The currently running command executor, if any (Task B — commands)
+  CommandTaskExecutor? _currentCommandExecutor;
 
   /// Execute an action and return the result
   Future<AgentActionResult> execute(
@@ -100,6 +119,95 @@ class ActionHandler {
           );
           break;
 
+        case 'web_search':
+          final webQuery = action.params['query'] as String? ?? '';
+          TerminalService.instance.logInfo('🌐 Pesquisa web: $webQuery');
+          final webResult = await WebSearchService().search(webQuery);
+          TerminalService.instance.logInfo(
+            webResult.success
+                ? '🌐 ${webResult.hits.length} resultados'
+                : '🌐 Falha: ${webResult.error}',
+          );
+          result = webResult.toContextString();
+          break;
+
+        case 'ensure_termux_runtime':
+          final bootstrap = await _termuxBootstrap.ensureRuntime();
+          final terminal = TerminalService.instance;
+          terminal.logInfo('Instalacao do runtime Termux: ${bootstrap['status']}');
+          terminal.logOutput(
+            TerminalTarget.termux,
+            bootstrap['message']?.toString() ?? '',
+          );
+          result = bootstrap['message']?.toString() ??
+              (bootstrap['success'] == true
+                  ? 'Runtime Termux preparado.'
+                  : 'Nao foi possivel preparar o runtime Termux.');
+          break;
+
+        case 'run_termux_command':
+          final command = action.params['command'] as String? ?? '';
+          final terminal = TerminalService.instance;
+          terminal.logCmd(TerminalTarget.termux, command);
+          var termuxResult = await _termuxBridge.executeCommand(command);
+          var termuxStatus = termuxResult['status']?.toString() ?? 'error';
+          if (termuxStatus == 'error' &&
+              termuxResult['output']
+                      ?.toString()
+                      .toLowerCase()
+                      .contains('servidor termux nao esta acessivel') ==
+                  true) {
+            terminal.logInfo('Runtime Termux offline: preparando automaticamente...');
+            final bootstrap = await _termuxBootstrap.ensureRuntime();
+            terminal.logOutput(
+              TerminalTarget.termux,
+              bootstrap['message']?.toString() ?? '',
+            );
+            if (bootstrap['success'] == true) {
+              termuxResult = await _termuxBridge.executeCommand(command);
+            }
+          }
+          final tStatus = termuxResult['status']?.toString() ?? 'error';
+          final tOutput = termuxResult['output']?.toString() ?? '';
+          terminal.logOutput(TerminalTarget.termux, tOutput);
+          terminal.logResult(
+            TerminalTarget.termux,
+            status: tStatus,
+            returnCode: (termuxResult['return_code'] as num?)?.toInt(),
+          );
+          CommandMemoryService.instance.logStep(
+            command: command,
+            output: tOutput,
+            status: tStatus,
+            returnCode: (termuxResult['return_code'] as num?)?.toInt(),
+            target: CommandTarget.termux,
+          );
+          result = tOutput.isNotEmpty ? tOutput : tStatus;
+          break;
+
+        case 'run_kali_command':
+          final kaliCommand = action.params['command'] as String? ?? '';
+          final terminal = TerminalService.instance;
+          terminal.logCmd(TerminalTarget.kali, kaliCommand);
+          final kaliResult = await _kaliBridge.executeCommand(kaliCommand);
+          final kStatus = kaliResult['status']?.toString() ?? 'error';
+          final kOutput = kaliResult['output']?.toString() ?? '';
+          terminal.logOutput(TerminalTarget.kali, kOutput);
+          terminal.logResult(
+            TerminalTarget.kali,
+            status: kStatus,
+            returnCode: (kaliResult['return_code'] as num?)?.toInt(),
+          );
+          CommandMemoryService.instance.logStep(
+            command: kaliCommand,
+            output: kOutput,
+            status: kStatus,
+            returnCode: (kaliResult['return_code'] as num?)?.toInt(),
+            target: CommandTarget.kali,
+          );
+          result = kOutput.isNotEmpty ? kOutput : kStatus;
+          break;
+
         case 'send_email':
           result = await _communication.sendEmail(
             to: action.params['to'] as String? ?? '',
@@ -123,25 +231,25 @@ class ActionHandler {
         case 'click_element':
           final text = action.params['text'] as String? ?? '';
           final success = await _screenAutomation.clickByText(text);
-          result = success ? 'Clicked "$text"' : 'Could not find "$text" to click';
+          result = success ? 'Clicou em "$text"' : 'Não foi possível encontrar "$text" para clicar';
           break;
 
         case 'type_on_screen':
           final text = action.params['text'] as String? ?? '';
           final hint = action.params['field_hint'] as String?;
           final success = await _screenAutomation.typeText(text, fieldHint: hint);
-          result = success ? 'Typed "$text"' : 'Could not type into field';
+          result = success ? 'Digitou "$text"' : 'Não foi possível digitar no campo';
           break;
 
         case 'scroll_screen':
           final direction = action.params['direction'] as String? ?? 'down';
           final success = await _screenAutomation.scroll(direction);
-          result = success ? 'Scrolled $direction' : 'Could not scroll';
+          result = success ? 'Rolou $direction' : 'Não foi possível rolar';
           break;
 
         case 'press_back':
           final success = await _screenAutomation.pressBack();
-          result = success ? 'Pressed back' : 'Could not press back';
+          result = success ? 'Pressionou voltar' : 'Não foi possível pressionar voltar';
           break;
 
         // ─── Multi-Step Task Execution ────────────────────────
@@ -152,15 +260,88 @@ class ActionHandler {
             result = 'AI service not available for task execution.';
             break;
           }
-          _currentExecutor = TaskExecutor(
-            aiService: aiService,
-            screenService: _screenAutomation,
-            appLauncher: _appLauncher,
-            shizukuService: _shizuku,
-            onProgress: onProgress,
-          );
-          result = await _currentExecutor!.executeTask(goal);
-          _currentExecutor = null;
+          // Roteamento: accessibility ON → TaskExecutor (UI), OFF → CommandTaskExecutor (comandos)
+          final accessibilityOn = await _screenAutomation.isServiceRunning();
+          if (accessibilityOn) {
+            _currentExecutor = TaskExecutor(
+              aiService: aiService,
+              screenService: _screenAutomation,
+              appLauncher: _appLauncher,
+              shizukuService: _shizuku,
+              onProgress: onProgress,
+            );
+            result = await _currentExecutor!.executeTask(goal);
+            _currentExecutor = null;
+          } else {
+            _currentCommandExecutor = CommandTaskExecutor(
+              aiService: aiService,
+              termuxBridge: _termuxBridge,
+              kaliBridge: _kaliBridge,
+              onProgress: onProgress,
+            );
+            result = await _currentCommandExecutor!.execute(goal);
+            _currentCommandExecutor = null;
+          }
+          break;
+
+        // ─── Location Actions (Fase 2) ──────────────────────────────
+
+        case 'get_location':
+          result = await LocationAgentService.instance.getLocationSummary();
+          break;
+
+        case 'nearby_places':
+          final category =
+              action.params['category'] as String? ?? 'restaurant';
+          final rawRadius = (action.params['radius_m'] as num?)?.toInt() ?? 1500;
+          final radius = rawRadius.clamp(100, 10000);
+          final places = await LocationAgentService.instance
+              .nearby(category: category, radiusM: radius);
+          final list =
+              LocationAgentService.instance.formatNearbyList(places);
+          result = list.isNotEmpty
+              ? list
+              : 'Não encontrei lugares da categoria "$category" num raio de '
+                  '$radius metros da tua localização.';
+          break;
+
+        case 'start_location_tracking':
+          result =
+              await LocationAgentService.instance.startTracking();
+          break;
+
+        case 'stop_location_tracking':
+          result = await LocationAgentService.instance.stopTracking();
+          break;
+
+        // ─── Self Actions (Fase 3 — ler/sentir o próprio código) ─────
+
+        case 'read_own_source':
+          final file = action.params['file'] as String? ?? '';
+          final offset = (action.params['offset_chars'] as num?)?.toInt() ?? 0;
+          result = await SelfSourceService.instance.readFile(file, offset: offset);
+          break;
+
+        case 'list_source_tree':
+          result = await SelfSourceService.instance
+              .listTree(action.params['path'] as String? ?? '');
+          break;
+
+        case 'inspect_runtime':
+          final scope = (action.params['scope'] as String? ?? 'quick')
+              .toLowerCase();
+          result = await RuntimeIntrospectionService.instance
+              .inspect(full: scope == 'full');
+          break;
+
+        case 'read_self_notes':
+          final limit = (action.params['limit'] as num?)?.toInt() ?? 10;
+          result = SelfAwarenessService.instance.notesText(limit: limit);
+          break;
+
+        case 'clear_self_notes':
+          await SelfAwarenessService.instance.clearNotes();
+          result = 'Diário interno limpo.';
           break;
 
         default:
@@ -181,8 +362,18 @@ class ActionHandler {
     }
   }
 
-  /// Cancel the currently running task
+  /// Cancel the currently running task (any executor)
   void cancelTask() {
     _currentExecutor?.cancel();
+    _currentCommandExecutor?.cancel();
   }
+
+  /// Usuário deu ordem/cancelamento por voz durante execução
+  void userVoiceOverride(String text) {
+    _currentExecutor?.userOverride(text);
+    // CommandTaskExecutor não suporta override por voz — apenas cancel
+  }
+
+  bool get isTaskRunning =>
+      _currentExecutor != null || _currentCommandExecutor != null;
 }

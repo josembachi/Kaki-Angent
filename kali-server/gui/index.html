@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PrivateAgent · PC Console</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div id="gate" class="gate">
+    <div class="gate-box">
+      <h1>PRIVATEAGENT</h1>
+      <p class="muted">Introduz o token de acesso ao servidor.</p>
+      <input id="gateToken" type="password" placeholder="X-Auth-Token" autocomplete="off" />
+      <button id="gateBtn">Entrar</button>
+      <p id="gateError" class="error"></p>
+    </div>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="phoneDot"></span>
+        <strong>PRIVATEAGENT</strong>
+        <span class="muted" id="phoneLabel">telemóvel offline</span>
+      </div>
+      <div class="topbar-right">
+        <span class="muted" id="clock"></span>
+        <button id="logoutBtn" class="ghost" title="Sair">sair</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="panel chat-panel">
+        <div class="panel-head">
+          <span>CHAT COM A IA</span>
+          <span class="muted" id="msgCount"></span>
+        </div>
+        <div id="messages" class="messages">
+          <div class="empty">Sem mensagens. O telemóvel tem de estar ligado.</div>
+        </div>
+        <form id="chatForm" class="composer">
+          <input id="chatInput" type="text" placeholder="Escreve para a IA no telemóvel…" autocomplete="off" />
+          <button type="submit" id="sendBtn">Enviar</button>
+        </form>
+      </section>
+
+      <aside class="sidebar">
+        <section class="panel">
+          <div class="panel-head"><span>ESTADO DO TELEMÓVEL</span></div>
+          <dl id="statusList" class="status-list">
+            <div><dt>Ligação</dt><dd id="stPhone">—</dd></div>
+            <div><dt>Visto</dt><dd id="stSeen">—</dd></div>
+            <div><dt>Bateria</dt><dd id="stBattery">—</dd></div>
+            <div><dt>CPU</dt><dd id="stCpu">—</dd></div>
+            <div><dt>RAM</dt><dd id="stRam">—</dd></div>
+            <div><dt>Autopiloto</dt><dd id="stAutopilot">—</dd></div>
+            <div><dt>Tarefa</dt><dd id="stTask">—</dd></div>
+          </dl>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><span>COMANDO NO PC</span></div>
+          <form id="cmdForm" class="composer">
+            <input id="cmdInput" type="text" placeholder="ex: ip a" autocomplete="off" />
+            <button type="submit" id="cmdBtn">Correr</button>
+          </form>
+          <pre id="cmdOut" class="terminal">Pronto.</pre>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><span>DIÁRIO INTERNO DA IA</span></div>
+          <ul id="notes" class="notes"><li class="muted">—</li></ul>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

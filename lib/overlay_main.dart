@@ -12,6 +12,8 @@ import 'services/task_executor.dart';
 import 'services/screen_automation_service.dart';
 import 'services/app_launcher_service.dart';
 import 'services/shizuku_service.dart';
+import 'services/termux_bridge_service.dart';
+import 'services/kali_bridge_service.dart';
 import 'services/chat_history_service.dart';
 import 'models/chat_message.dart';
 import 'widgets/message_bubble.dart';
@@ -36,6 +38,8 @@ class _OverlayAppState extends State<OverlayApp> {
   late final ScreenAutomationService _screenService;
   late final AppLauncherService _appLauncher;
   late final ShizukuService _shizukuService;
+  late final TermuxBridgeService _termuxBridge;
+  late final KaliBridgeService _kaliBridge;
   late final Future<void> _servicesReady;
   StreamSubscription<dynamic>? _overlaySubscription;
   TaskExecutor? _executor;
@@ -50,6 +54,8 @@ class _OverlayAppState extends State<OverlayApp> {
     _screenService = ScreenAutomationService();
     _appLauncher = AppLauncherService();
     _shizukuService = ShizukuService();
+    _termuxBridge = TermuxBridgeService();
+    _kaliBridge = KaliBridgeService();
     _servicesReady = _initializeServices();
     _overlaySubscription = FlutterOverlayWindow.overlayListener.listen(
       _handleMainAppEvent,
@@ -137,6 +143,7 @@ class _OverlayAppState extends State<OverlayApp> {
 
     // 3. Initialize AI Service settings
     await _aiService.init();
+    await _kaliBridge.loadConfig();
 
     // 4. Safely query Shizuku without locking startup
     try {
@@ -373,7 +380,7 @@ class _OverlayAppState extends State<OverlayApp> {
             ),
             padding: const EdgeInsets.all(4),
             child: ClipOval(
-              child: Image.asset('assets/app-logo.png', fit: BoxFit.cover),
+              child: Image.asset('assets/kali_ai_agent.png', fit: BoxFit.cover),
             ),
           ),
         ),
@@ -419,7 +426,7 @@ class _OverlayAppState extends State<OverlayApp> {
                   Row(
                     children: [
                       Image.asset(
-                        'assets/app-logo.png',
+                        'assets/kali_ai_agent.png',
                         width: 18,
                         height: 18,
                         fit: BoxFit.contain,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../main.dart';
 import '../services/task_history_logger.dart';
 
 class TaskHistoryScreen extends StatefulWidget {
@@ -241,10 +242,14 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+        color: isFutureMode()
+            ? FutureColors.surface
+            : (isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9)),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: Theme.of(context).colorScheme.onSurface.withOpacity(0.06),
+          color: isFutureMode()
+              ? FutureColors.border.withOpacity(0.4)
+              : Theme.of(context).colorScheme.onSurface.withOpacity(0.06),
         ),
       ),
       child: Column(

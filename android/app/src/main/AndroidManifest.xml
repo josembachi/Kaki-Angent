@@ -17,9 +17,18 @@
         android:name="android.permission.SYSTEM_ALERT_WINDOW"
         tools:node="remove" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <!-- For speech recognition -->
     <queries>
+        <package android:name="com.termux" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
@@ -45,9 +54,11 @@
     </queries>
 
     <application
-        android:label="PrivateAgent"
+        android:label="Kali Agent"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules">
 
         <activity
             android:name=".MainActivity"
@@ -73,6 +84,20 @@
                 <action android:name="com.orailnoor.privateagent.REGISTER_BACKGROUND_CHANNELS" />
             </intent-filter>
         </receiver>
+
+        <!-- Live voice foreground service -->
+        <service
+            android:name=".LiveVoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <!-- CallkitNotificationService reativado com foregroundServiceType phoneCall (crash ForegroundServiceDidNotStartInTime resolvido via type explícito) -->
+        <service
+            android:name="com.hiennv.flutter_callkit_incoming.CallkitNotificationService"
+            android:enabled="true"
+            android:exported="true"
+            android:foregroundServiceType="phoneCall"
+            tools:node="replace" />
 
         <!-- Provide required meta-data for flutter -->
 

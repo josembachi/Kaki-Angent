@@ -1,0 +1,445 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:developer' as developer;
+import 'ai_service.dart';
+import 'command_memory_service.dart';
+import 'termux_bridge_service.dart';
+import 'kali_bridge_service.dart';
+import 'terminal_service.dart';
+import 'notification_service.dart';
+import 'task_history_logger.dart';
+
+/// Executor autónomo de comandos Termux/Kali — ZERO dependência de accessibility.
+///
+/// Fluxo: goal → AI decide comandos → executa → guarda na memória → AI vê
+/// resultado → decide próximo passo → repete até terminar ou cancelar.
+///
+/// A memória fica viva até fechar a app.
+class CommandTaskExecutor {
+  final AiService _aiService;
+  final TermuxBridgeService _termuxBridge;
+  final KaliBridgeService _kaliBridge;
+  final NotificationService _notificationService = NotificationService();
+
+  final void Function(String message)? onProgress;
+
+  bool _cancelled = false;
+  Completer<void>? _cancelCompleter;
+
+  CommandTaskExecutor({
+    required AiService aiService,
+    required TermuxBridgeService termuxBridge,
+    required KaliBridgeService kaliBridge,
+    this.onProgress,
+  })  : _aiService = aiService,
+        _termuxBridge = termuxBridge,
+        _kaliBridge = kaliBridge;
+
+  void cancel() {
+    _cancelled = true;
+    if (_cancelCompleter != null && !_cancelCompleter!.isCompleted) {
+      _cancelCompleter!.complete();
+    }
+  }
+
+  bool get isCancelled => _cancelled;
+
+  /// Máximo hard de iterações no loop — independente do toggle 'disable max steps'
+  /// da app. Evita loops infinitos mesmo quando a IA nunca sinaliza is_complete.
+  static const int _hardMaxSteps = 8;
+
+  void _report(String msg) => onProgress?.call(msg);
+
+  // ── Prompt do sistema para planeamento de comandos ──────────────────
+  static const String _systemPrompt = '''
+You are a terminal-only command executor. You run shell commands on Termux (Android) and/or Kali Linux PC.
+
+Given a GOAL, respond with ONLY a JSON object:
+{
+  "commands": [
+    {"cmd": "the shell command", "target": "termux"},
+    {"cmd": "another command", "target": "kali"}
+  ],
+  "reasoning": "brief explanation",
+  "is_complete": false,
+  "report": "optional final summary"
+}
+
+Rules:
+- "target" must be "termux" (Android shell) or "kali" (remote Linux PC).
+- Use Termux for Android tasks (pkg install, ls, python, etc).
+- Use Kali for PC tasks (nmap, apt install, system admin, pentest, network scan).
+- Execute commands in order. Each command depends on the previous one completing.
+
+STOP RULES (CRITICAL):
+- Set "is_complete": true when: the goal is achieved, OR you already ran a command that achieves it, OR you are about to repeat a command you already ran.
+- NEVER run the same command twice. If a command already ran, do NOT run it again.
+- Do NOT keep running "check", "verify", or "echo" commands after the goal is clearly done. Stop and set is_complete=true.
+- If you need more commands, run the SMALLEST useful set in one response, not one command per response.
+- When is_complete=true, put a concise "report" summarizing what was done and the final result.
+- Write ALL text (reasoning and report) in Portuguese with correct accents and cedillas (á, ç, é, ã, ó...). Never omit accents.
+- If a command failed, try at most ONE corrective command. If it still fails, set is_complete=true and explain in "report" what failed and why.
+
+NEVER output anything other than the JSON object.
+''';
+
+  // ── Parse do JSON da IA ─────────────────────────────────────────────
+  String _extractJson(String text) {
+    final codeBlockRegex = RegExp(r'```(?:json)?\s*(\{[\s\S]*?\})\s*```');
+    final codeMatch = codeBlockRegex.firstMatch(text);
+    if (codeMatch != null) return codeMatch.group(1)!;
+
+    final actionIdx = text.indexOf('"commands"');
+    if (actionIdx == -1) {
+      // Fallback: first { to last }
+      final start = text.indexOf('{');
+      final end = text.lastIndexOf('}');
+      if (start != -1 && end != -1 && end > start) {
+        return text.substring(start, end + 1);
+      }
+      return text.trim();
+    }
+
+    // Walk backwards to find opening brace
+    var start = -1;
+    for (var i = actionIdx; i >= 0; i--) {
+      if (text[i] == '{') {
+        start = i;
+        break;
+      }
+    }
+    if (start == -1) return text.trim();
+
+    // Walk forward matching braces
+    var depth = 0;
+    var inString = false;
+    var escape = false;
+    for (var i = start; i < text.length; i++) {
+      final c = text[i];
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (c == r'\') {
+        escape = true;
+        continue;
+      }
+      if (c == '"') {
+        inString = !inString;
+        continue;
+      }
+      if (inString) continue;
+      if (c == '{') depth++;
+      if (c == '}') {
+        depth--;
+        if (depth == 0) return text.substring(start, i + 1);
+      }
+    }
+    return text.substring(start);
+  }
+
+  Map<String, dynamic>? _parseAiResponse(String response) {
+    try {
+      final jsonStr = _extractJson(response);
+      final parsed = jsonDecode(jsonStr) as Map<String, dynamic>;
+      return parsed;
+    } catch (e) {
+      developer.log('Parse failed: $e | Raw: $response',
+          name: 'CommandTaskExecutor');
+      return null;
+    }
+  }
+
+  // ── Execução de um único comando ────────────────────────────────────
+  Future<CommandResult> _executeSingleCommand(
+      String cmd, String target) async {
+    final terminal = TerminalService.instance;
+    final commandTarget = target == 'kali'
+        ? CommandTarget.kali
+        : CommandTarget.termux;
+    final terminalTarget = target == 'kali'
+        ? TerminalTarget.kali
+        : TerminalTarget.termux;
+
+    terminal.logCmd(terminalTarget, cmd);
+
+    try {
+      final Map<String, dynamic> result;
+      if (target == 'kali') {
+        result = await _kaliBridge.executeCommand(cmd);
+      } else {
+        result = await _termuxBridge.executeCommand(cmd);
+      }
+
+      final status = result['status']?.toString() ?? 'error';
+      final output = result['output']?.toString() ?? '';
+      final returnCode = (result['return_code'] as num?)?.toInt();
+
+      terminal.logOutput(terminalTarget, output);
+      terminal.logResult(terminalTarget,
+          status: status, returnCode: returnCode);
+
+      CommandMemoryService.instance.logStep(
+        command: cmd,
+        output: output,
+        status: status,
+        returnCode: returnCode,
+        target: commandTarget,
+      );
+
+      return CommandResult(
+        command: cmd,
+        output: output,
+        status: status,
+        returnCode: returnCode,
+        target: target,
+      );
+    } catch (e) {
+      final errorMsg = 'Erro: $e';
+      terminal.logError(errorMsg);
+      CommandMemoryService.instance.logStep(
+        command: cmd,
+        output: errorMsg,
+        status: 'ERROR',
+        target: commandTarget,
+      );
+      return CommandResult(
+        command: cmd,
+        output: errorMsg,
+        status: 'ERROR',
+        target: target,
+      );
+    }
+  }
+
+  // ── Loop principal ──────────────────────────────────────────────────
+  Future<String> execute(String userGoal) async {
+    _cancelled = false;
+    _report('Iniciando tarefa de comandos: $userGoal');
+
+    final results = <CommandResult>[];
+    final seenCommands = <String>{};
+    int step = 0;
+    int totalTokens = 0;
+    bool isComplete = false;
+    String finalReasoning = '';
+    String finalReport = '';
+
+    // Deteção de estagnação: compara o "fingerprint" da iteração anterior.
+    String lastIterKey = '';
+    int stalledRounds = 0;
+    int consecutiveParseFails = 0;
+
+    // Hard cap local — nunca passa disto, mesmo com disableMaxSteps.
+    final stepLimit =
+        _aiService.maxSteps < _hardMaxSteps ? _aiService.maxSteps : _hardMaxSteps;
+
+    while (!_cancelled && !isComplete && step < stepLimit) {
+      // 1. Construir contexto para a IA
+      final memCtx = CommandMemoryService.instance.getContextForAI();
+      final prevResults = results.isNotEmpty
+          ? '\nRESULTADOS DOS COMANDOS ANTERIORES:\n' +
+              results.map((r) =>
+                  '[${r.status}] ${r.target}: ${r.command}\nOutput: ${r.output.length > 300 ? r.output.substring(0, 300) + "..." : r.output}')
+                  .join('\n')
+          : '';
+
+      final prompt = '''GOAL: $userGoal
+
+STEP: ${step + 1}/$stepLimit
+${memCtx.isNotEmpty ? '\n$memCtx\n' : ''}
+$prevResults
+
+Decide the next commands to achieve the goal. If all steps are done, set is_complete=true and provide a "report".
+Write reasoning and "report" in Portuguese with correct accents and cedillas (á, ç, é, ã, ó...). Never omit accents.''';
+
+      // 2. Pedir à IA
+      String response;
+      try {
+        _cancelCompleter = Completer<void>();
+        final aiFuture =
+            _aiService.sendTaskMessage(_systemPrompt, prompt);
+
+        final result = await Future.any([
+          aiFuture.then((r) => r),
+          _cancelCompleter!.future.then((_) => null),
+        ]);
+
+        if (result == null || _cancelled) {
+          break;
+        }
+
+        final aiResponse = result as AiResponse;
+        response = aiResponse.content;
+        totalTokens += aiResponse.totalTokens;
+      } catch (e) {
+        _report('Erro na IA: $e');
+        break;
+      }
+
+      // 3. Parse da resposta
+      final parsed = _parseAiResponse(response);
+      if (parsed == null) {
+        consecutiveParseFails++;
+        if (consecutiveParseFails >= 3) {
+          _report('IA não devolveu JSON válido 3x. A terminar.');
+          isComplete = true;
+          finalReasoning = 'A IA não cooperou (resposta inválida repetida).';
+          break;
+        }
+        _report('Resposta da IA não é JSON válido. A tentar novamente...');
+        await Future.delayed(const Duration(seconds: 2));
+        step++;
+        continue;
+      }
+      consecutiveParseFails = 0;
+
+      final commands = parsed['commands'] as List? ?? [];
+      final reasoning = parsed['reasoning'] as String? ?? '';
+      isComplete = parsed['is_complete'] == true;
+      finalReasoning = reasoning;
+      finalReport = parsed['report'] as String? ?? '';
+
+      if (isComplete) {
+        _report('Tarefa completa: $reasoning');
+        break;
+      }
+
+      if (commands.isEmpty) {
+        _report('IA não retornou comandos. A terminar.');
+        isComplete = true;
+        break;
+      }
+
+      // 4. Executar cada comando — deteta comandos repetidos
+      bool repeatedCommand = false;
+      final iterCommands = <String>[];
+      for (final cmdObj in commands) {
+        if (_cancelled) break;
+
+        final cmd = cmdObj['cmd'] as String? ?? '';
+        final tgt = cmdObj['target'] as String? ?? 'termux';
+
+        if (cmd.trim().isEmpty) continue;
+
+        if (seenCommands.contains(cmd)) {
+          repeatedCommand = true;
+          _report('⚠️ Comando já executado antes, a ignorar repetição: $cmd');
+          continue;
+        }
+        seenCommands.add(cmd);
+        iterCommands.add(cmd);
+
+        _report('▶️ ${tgt.toUpperCase()}: $cmd');
+        final cmdResult = await _executeSingleCommand(cmd, tgt);
+        results.add(cmdResult);
+
+        final preview = cmdResult.output.length > 200
+            ? '${cmdResult.output.substring(0, 200)}...'
+            : cmdResult.output;
+        _report(cmdResult.status.toLowerCase() == 'success'
+            ? '✅ [$cmd]\n$preview'
+            : '❌ [$cmd]\n$preview');
+
+        await Future.delayed(const Duration(milliseconds: 300));
+      }
+
+      // 5. Deteção de estagnação: 2 iterações seguidas sem progresso novo
+      final iterKey = iterCommands.join(';;');
+      if (iterKey.isEmpty) {
+        // Nada de novo foi executado — reconta como estagnação.
+        stalledRounds++;
+      } else if (iterKey == lastIterKey) {
+        stalledRounds++;
+      } else {
+        stalledRounds = 0;
+        lastIterKey = iterKey;
+      }
+
+      if (repeatedCommand && iterCommands.isEmpty) {
+        _report('⚠️ Só comandos repetidos fornecidos — sem progresso. A terminar.');
+        isComplete = true;
+        finalReasoning = 'A IA apenas repetiu comandos sem novos passos.';
+        break;
+      }
+
+      if (stalledRounds >= 2) {
+        _report('⚠️ Nenhum progresso nas últimas iterações (passos repetidos). A terminar.');
+        isComplete = true;
+        finalReasoning = 'Tarefa travada (passos repetidos sem progresso).';
+        break;
+      }
+
+      step++;
+    }
+
+    // Limite de passos atingido sem conclusão clara
+    if (!_cancelled && !isComplete) {
+      _report('Atingiu o limite de passos ($stepLimit). A gerar relatório.');
+      isComplete = true;
+      finalReasoning = 'Limite de passos atingido.';
+    }
+
+    // 6. Relatório final
+    if (_cancelled) {
+      final summary = CommandMemoryService.instance.getSummaryForReport();
+      _report('Cancelado. Progresso:\n$summary');
+
+      await _notificationService.showTaskCompleteNotification(
+        'Comandos Cancelados',
+        'Tarefa parada pelo utilizador.',
+      );
+
+      await TaskHistoryLogger.logTask(
+        userGoal,
+        'Cancelada',
+        totalTokens,
+        results.length,
+        ['Cancelado pelo utilizador. Passos: ${results.length}'],
+      );
+
+      return 'Tarefa cancelada. $summary';
+    }
+
+    final summary = CommandMemoryService.instance.getSummaryForReport();
+    final report = finalReport.isNotEmpty
+        ? '$finalReport\n\n$summary'
+        : (finalReasoning.isNotEmpty
+            ? '$finalReasoning\n\n$summary'
+            : summary);
+
+    _report('Tarefa concluída.');
+
+    await _notificationService.showTaskCompleteNotification(
+      'Comandos Concluídos',
+      'Tarefa terminada (${results.length} passos).',
+    );
+
+    await TaskHistoryLogger.logTask(
+      userGoal,
+      'Success',
+      totalTokens,
+      results.length,
+      [report],
+    );
+
+    return report;
+  }
+}
+
+/// Resultado de um comando executado.
+class CommandResult {
+  final String command;
+  final String output;
+  final String status;
+  final int? returnCode;
+  final String target;
+
+  CommandResult({
+    required this.command,
+    required this.output,
+    required this.status,
+    this.returnCode,
+    required this.target,
+  });
+}

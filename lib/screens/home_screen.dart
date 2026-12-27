@@ -4,18 +4,41 @@ import 'dart:developer' as developer;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../models/chat_message.dart';
+import '../models/agent_action.dart';
 import '../services/ai_service.dart';
 import '../services/action_handler.dart';
-import '../services/voice_service.dart';
+import '../services/live_voice_service.dart';
+import '../services/visual_memory_service.dart';
+import '../services/speech_friendly_text.dart';
 import '../widgets/message_bubble.dart';
+import 'package:flutter_callkit_incoming/entities/android_params.dart';
+import 'package:flutter_callkit_incoming/entities/call_event.dart';
+import 'package:flutter_callkit_incoming/entities/call_kit_params.dart';
+import 'package:flutter_callkit_incoming/entities/ios_params.dart';
+import 'package:flutter_callkit_incoming/entities/notification_params.dart';
+import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
+import 'package:uuid/uuid.dart';
 import '../services/telegram_service.dart';
 import '../services/chat_history_service.dart';
 import '../services/notification_service.dart';
+import 'terminal_screen.dart';
+import 'call_screen.dart';
 import 'settings_screen.dart';
 import 'task_history_screen.dart';
+import '../widgets/hacker_header.dart';
+import '../widgets/voice_buffer_meter.dart';
+import 'monitor_screen.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
+import 'package:permission_handler/permission_handler.dart';
 import '../main.dart';
 import '../config/feature_flags.dart';
+import '../services/self_source_service.dart';
+import '../services/runtime_introspection_service.dart';
+import '../services/self_awareness_service.dart';
+import '../services/autopilot_service.dart';
+import '../services/sync_service.dart';
+import '../services/system_monitor_service.dart';
+import '../services/brain_supervisor_service.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -29,7 +52,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ScrollController _scrollController = ScrollController();
   final AiService _aiService = AiService();
   final ActionHandler _actionHandler = ActionHandler();
-  final VoiceService _voiceService = VoiceService();
+  final LiveVoiceService _liveVoiceService = LiveVoiceService();
   final NotificationService _notificationService = NotificationService();
   late final TelegramService _telegramService;
 
@@ -37,8 +60,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isLoading = false;
   bool _isListening = false;
 
-  // Custom switch state: 'chat' or 'agent'
-  String _mode = 'chat';
+  // Scroll-to-bottom: show the ↓ button only when the user scrolled up
+  bool _showScrollDown = false;
+  bool _autoScrollOnce = false;
+
+  // Unified single agent — no more chat/agent toggle
+  // Live voice state (previously in LiveScreen)
+  bool _isLive = false;
+  bool _isMuted = false;
+  bool _outputMuted = false;
+  int _micSession = 0; // Contador para cancelar arranques pendentes do mic.
+  bool _isSpeaking = false;
+  String _currentTranscript = '';
+  String _liveStatus = 'Pronto.';
+  StreamSubscription<Map<String, dynamic>>? _liveSubscription;
+  StreamSubscription<CallEvent?>? _callkitSubscription;
+  String _currentCallId = '';
 
   // Chat Session state tracking
   String _sessionId = DateTime.now().millisecondsSinceEpoch.toString();
@@ -51,23 +88,321 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Show the ↓ button when the user is away from the bottom; auto-open at the
+    // last message once the list has its real height.
+    _scrollController.addListener(_onScrollChanged);
+    _textController.addListener(_onTextChanged);
     _telegramService = TelegramService(_actionHandler, _aiService);
     _initServices();
+    _loadMainSession(); // Sessão principal — sempre restaura ao abrir a app
     _startOverlayHistorySync();
     // Register as the handler for overlay bubble tasks
     onOverlayTask = (task) => _sendMessage(task);
   }
 
+  /// Sessão principal: id fixo "main". Restaura ao abrir; cria se não existir.
+  static const String mainSessionId = 'main_session';
+
+  Future<void> _loadMainSession() async {
+    try {
+      final sessions = await ChatHistoryService.loadSessions();
+      final main = sessions.where((s) => s.id == mainSessionId).toList();
+      if (main.isNotEmpty && mounted) {
+        setState(() {
+          _sessionId = mainSessionId;
+          _sessionTitle = main.first.title;
+          _messages.clear();
+          for (final m in main.first.messages) {
+            _messages.add(ChatMessage.fromJson(m));
+          }
+          _aiService.clearHistory();
+          for (final m in _messages) {
+            if (m.actionResult != null) continue;
+            _aiService.addHistoryMessage(m.role, m.content);
+          }
+        });
+        _scrollToBottom();
+      } else if (mounted) {
+        // Primeira vez — sessão principal nova
+        setState(() => _sessionId = mainSessionId);
+      }
+    } catch (_) {}
+  }
+
   Future<void> _initServices() async {
     await _aiService.init();
     await _notificationService.requestPermission();
-    await _voiceService.init();
     await _telegramService.init();
     await _actionHandler.shizuku.checkAvailability();
+    await _actionHandler.kaliBridge.loadConfig();
 
+    // Fase 3 — Self-awareness: liga a IA ao seu próprio código/runtime.
+    RuntimeIntrospectionService.instance.configure(
+      aiService: _aiService,
+      shizuku: _actionHandler.shizuku,
+      screen: _actionHandler.screenAutomation,
+      termux: _actionHandler.termuxBridge,
+      kali: _actionHandler.kaliBridge,
+      telegram: _telegramService,
+      handler: _actionHandler,
+    );
+    await SelfSourceService.instance.init();
+    await RuntimeIntrospectionService.instance.init();
+    await SelfAwarenessService.instance.start(_aiService);
+
+    // Autopiloto — desligado por defeito; ligado pelo utilizador nas Settings.
+    await AutopilotService.instance.load();
+    AutopilotService.instance.bind(
+      onDecision: _runAutopilotDecision,
+      isBusy: () => _isLoading || _actionHandler.isTaskRunning,
+    );
+
+    // GUI do PC — sincronização bidirecional através do hub no servidor.
+    await SyncService.instance.load();
+    SyncService.instance.bind(
+      collectState: _collectSyncState,
+      onIncomingChat: (text) async => _sendMessage(text),
+      onIncomingAction: _handleGuiAction,
+    );
+
+    _liveSubscription = _liveVoiceService.events.listen(_handleLiveEvent);
+    _callkitSubscription = FlutterCallkitIncoming.onEvent.listen(
+      _handleCallkitEvent,
+    );
+    final running = await _liveVoiceService.isServiceRunning();
     if (mounted) {
-      setState(() {});
+      setState(() {
+        _isLive = running;
+        _liveStatus = running ? 'Live ativo' : 'Pronto.';
+      });
     }
+  }
+
+  /// Abre o ecrã de chamada full-screen na mesma app.
+  void _openCallScreen({required bool isLive}) {
+    // Inicia mic + serviços de chamada
+    if (isLive) {
+      _liveVoiceService.startLiveSession();
+      setState(() {
+        _isLive = true;
+        _liveStatus = 'Chamada ativa • Ouvindo...';
+      });
+    } else {
+      _liveVoiceService.startCallkitListen();
+      setState(() {
+        _isListening = true;
+        _liveStatus = 'Chamada ativa • Ouvindo...';
+      });
+    }
+    Navigator.push(
+      context,
+      PageRouteBuilder(
+        pageBuilder: (_, __, ___) => CallScreen(
+          liveVoiceService: _liveVoiceService,
+          apiKey: _aiService.apiKey,
+          baseUrl: _aiService.baseUrl,
+          model: _aiService.model,
+          finalStream: _liveVoiceService.events,
+          onTranscript: (text) {
+            setState(() => _currentTranscript = text);
+          },
+        ),
+        transitionsBuilder: (_, animation, __, child) {
+          return FadeTransition(opacity: animation, child: child);
+        },
+        transitionDuration: const Duration(milliseconds: 250),
+      ),
+    ).then((_) {
+      // Ao sair do CallScreen (Desligar), limpa estado
+      _endCallKit(silent: true);
+      setState(() {
+        _isListening = false;
+        _isLive = false;
+        _liveStatus = 'Pronto.';
+      });
+    });
+  }
+
+  Future<void> _handleCallkitEvent(CallEvent? event) async {
+    if (event == null) return;
+    switch (event.event) {
+      case Event.actionCallAccept:
+        if (_currentCallId.isNotEmpty) {
+          FlutterCallkitIncoming.setCallConnected(_currentCallId);
+          final extra = event.body is Map ? event.body['extra'] as Map? : null;
+          final isLive = extra?['isLive'] == true;
+          // Abre o CallScreen na mesma app (sem nova aba) — mic + timer + UI
+          _openCallScreen(isLive: isLive);
+        }
+        break;
+      case Event.actionCallDecline:
+      case Event.actionCallEnded:
+      case Event.actionCallTimeout:
+        _liveVoiceService.stopSingleListen();
+        _liveVoiceService.stopLiveSession();
+        _endCallKit(silent: true);
+        setState(() {
+          _isListening = false;
+          _isLive = false;
+          _liveStatus = 'Chamada terminada.';
+        });
+        break;
+      case Event.actionCallToggleMute:
+        _liveVoiceService.toggleMute();
+        break;
+      case Event.actionCallToggleHold:
+        _liveVoiceService.toggleMute();
+        break;
+      default:
+        break;
+    }
+  }
+
+  Future<void> _showCallKit({
+    required String caller,
+    required bool isLive,
+  }) async {
+    _currentCallId = Uuid().v4();
+    final params = CallKitParams(
+      id: _currentCallId,
+      nameCaller: caller,
+      appName: 'PrivateAgent',
+      handle: 'voice',
+      type: 0,
+      duration: 30000,
+      textAccept: 'Atender',
+      textDecline: 'Desligar',
+      missedCallNotification: NotificationParams(showNotification: false),
+      extra: {'isLive': isLive},
+      android: AndroidParams(
+        isCustomNotification: false,
+        isShowLogo: false,
+        isShowFullLockedScreen: false,
+        ringtonePath: 'system_ringtone_default',
+        backgroundColor: '#0C0A15',
+        backgroundUrl: '',
+        actionColor: '#6366F1',
+      ),
+      ios: IOSParams(handleType: 'generic'),
+    );
+    await FlutterCallkitIncoming.showCallkitIncoming(params);
+  }
+
+  Future<void> _endCallKit({bool silent = false}) async {
+    if (_currentCallId.isEmpty) return;
+    try {
+      await FlutterCallkitIncoming.endCall(_currentCallId);
+    } catch (_) {}
+    _currentCallId = '';
+  }
+
+  void _handleLiveEvent(Map<String, dynamic> event) {
+    final type = event['event']?.toString() ?? 'unknown';
+    switch (type) {
+      case 'session_started':
+        setState(() {
+          _isLive = true;
+          _liveStatus = 'Live iniciado.';
+          _isMuted = event['muted'] == true;
+        });
+        break;
+      case 'session_stopped':
+        setState(() {
+          _isLive = false;
+          _isSpeaking = false;
+          _currentTranscript = '';
+          _liveStatus = 'Live terminado.';
+        });
+        break;
+      case 'speech_partial':
+        setState(() {
+          _currentTranscript = event['text']?.toString() ?? '';
+        });
+        break;
+      case 'speech_final':
+        final text = event['text']?.toString() ?? '';
+        if (text.isNotEmpty) {
+          // Se há tarefa a correr, ordem de voz tem prioridade
+          if (_isLoading && _actionHandler.isTaskRunning) {
+            _actionHandler.userVoiceOverride(text);
+            setState(() => _liveStatus = 'Ordem recebida: $text');
+          } else {
+            _sendMessage(text);
+          }
+        }
+        setState(() {
+          _currentTranscript = '';
+          // Chamada contínua — mantém microfone ligado como no ChatGPT
+          // _isListening permanece true até usuário tocar no mic novamente
+          _liveStatus = 'Processando...';
+        });
+        break;
+      case 'speaking_started':
+        setState(() {
+          _isSpeaking = true;
+          _liveStatus = 'Falando...';
+        });
+        break;
+      case 'speaking_finished':
+        setState(() {
+          _isSpeaking = false;
+          _liveStatus = _isLive ? 'Aguardando...' : 'Pronto.';
+        });
+        break;
+      case 'muted_changed':
+        setState(() {
+          _isMuted = event['muted'] == true;
+          _liveStatus = _isMuted ? 'Microfone mudo.' : 'Chamada ativa';
+        });
+        break;
+      case 'output_muted_changed':
+        setState(() {
+          _outputMuted = event['muted'] == true;
+        });
+        break;
+      case 'single_listen_stopped':
+        setState(() {
+          _isListening = false;
+          _liveStatus = 'Pronto.';
+        });
+        break;
+      case 'speech_error':
+        setState(() {
+          _isListening = false;
+          _liveStatus = 'Erro no microfone.';
+        });
+        break;
+      case 'panic_triggered':
+        _stopLive();
+        break;
+      default:
+        break;
+    }
+  }
+
+  Future<void> _toggleLive() async {
+    if (_isLive) {
+      await _stopLive();
+      return;
+    }
+    final mic = await Permission.microphone.request();
+    if (!mic.isGranted) {
+      setState(() => _liveStatus = 'Permissão de microfone necessária.');
+      return;
+    }
+    await _showCallKit(caller: 'PrivateAgent Live', isLive: true);
+    setState(() => _liveStatus = 'Tocando...');
+  }
+
+  Future<void> _stopLive() async {
+    await _liveVoiceService.stopLiveSession();
+    await _endCallKit();
+    setState(() {
+      _isLive = false;
+      _isSpeaking = false;
+      _currentTranscript = '';
+      _liveStatus = 'Live parado.';
+    });
   }
 
   Future<void> _saveSession() async {
@@ -94,8 +429,158 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await ChatHistoryService.saveSession(session);
   }
 
+  /// Deteta se o usuário quer que a IA veja a tela.
+  bool _wantsVision(String lowerText) {
+    final triggers = [
+      'o que ves',
+      'o que vês',
+      'oque ves',
+      'o que vês',
+      'o que ve',
+      'o que vê',
+      'oque ve',
+      'o que você vê',
+      'o que estas a ver',
+      'o que estás a ver',
+      'o que está na tela',
+      'o que está no ecrã',
+      'o que está na tela',
+      'olha a tela',
+      'vê a tela',
+      'vê o ecrã',
+      'what do you see',
+      'look at screen',
+      'descreve a tela',
+      'descreve o ecrã',
+      'captura a tela',
+    ];
+    return triggers.any(lowerText.contains);
+  }
+
+  /// Captura screenshot + descrição via modelo multimodal + guarda na memória visual.
+  Future<String> _captureVisionContext({required String userQuestion}) async {
+    try {
+      final shot = await _actionHandler.screenAutomation.takeScreenshot();
+      if (shot == null || shot.isEmpty) {
+        _liveVoiceService.speakText(
+          SpeechFriendly.toSpeechFriendly('Não consegui capturar a tela.'),
+        );
+        return '';
+      }
+      final desc = await VisualMemoryService().describeScreenshot(
+        screenshotBase64: shot,
+        apiKey: _aiService.apiKey,
+        baseUrl: _aiService.baseUrl,
+        model: _aiService.model,
+        question:
+            'O usuário perguntou: "$userQuestion". Descreve o ecrã respondendo à pergunta. '
+            'Máximo 4 frases, em português.',
+      );
+      if (desc == null || desc.isEmpty) {
+        final msg =
+            'Não consegui analisar a imagem — verifica se o modelo suporta visão.';
+        _liveVoiceService.speakText(SpeechFriendly.toSpeechFriendly(msg));
+        return msg;
+      }
+      await VisualMemoryService().save(
+        screenshotBase64: shot,
+        description: desc,
+        extra: {'trigger': userQuestion},
+      );
+      // Fala a descrição durante chamada
+      _liveVoiceService.speakText(SpeechFriendly.toSpeechFriendly(desc));
+      return desc;
+    } catch (e) {
+      developer.log('captureVisionContext falhou: $e', name: 'PrivateAgent');
+      return '';
+    }
+  }
+
+  Future<void> _sendBrainDirective(String directive) async {
+    final text = directive.trim();
+    if (text.isEmpty) return;
+    if (!AutopilotService.instance.enabled) return;
+
+    if (mounted) {
+      setState(() {
+        _messages.add(
+          ChatMessage(
+            role: 'assistant',
+            content: 'CÉREBRO: objetivo ativo — $text',
+            authoredBy: 'cerebro',
+          ),
+        );
+      });
+      _scrollToBottom();
+    }
+
+    final prompt = BrainSupervisorService.buildSlavePrompt(
+      'Objetivo direto do cérebro: $text',
+      BrainSupervisorService.buildMissionRule(text),
+    );
+    final stream = _aiService.sendMessageStream(prompt).timeout(
+      const Duration(seconds: 90),
+      onTimeout: (sink) {
+        sink.addError(
+          TimeoutException(
+            'The model did not return visible text within 90 seconds.',
+          ),
+        );
+        sink.close();
+      },
+    );
+
+    String accumulated = '';
+    await for (final chunk in stream) {
+      accumulated += chunk;
+      if (mounted) {
+        setState(() {
+          _messages.add(
+            ChatMessage(
+              role: 'assistant',
+              content: accumulated,
+            ),
+          );
+        });
+        _scrollToBottom();
+      }
+    }
+
+    if (mounted && accumulated.trim().isEmpty) {
+      setState(() {
+        _messages.add(
+          ChatMessage(
+            role: 'assistant',
+            content: 'CÉREBRO: sem resposta final do escravo.',
+            authoredBy: 'cerebro',
+          ),
+        );
+      });
+      _scrollToBottom();
+    }
+
+    await _saveSession();
+  }
+
   Future<void> _sendMessage(String text) async {
     if (text.trim().isEmpty) return;
+
+    // Visão automática: se o usuário pergunta o que a IA vê, captura a tela
+    // e injeta a descrição visual no contexto ANTES de enviar ao LLM.
+    String visionContext = '';
+    final lowerText = text.trim().toLowerCase();
+    final wantsVision = _wantsVision(lowerText);
+    if (wantsVision) {
+      visionContext = await _captureVisionContext(userQuestion: text.trim());
+      if (visionContext.isNotEmpty && mounted) {
+        setState(() {
+          _messages.add(
+            ChatMessage(role: 'assistant', content: '👁️ $visionContext'),
+          );
+        });
+        _scrollToBottom();
+      }
+    }
 
     final userMessage = ChatMessage(role: 'user', content: text.trim());
     setState(() {
@@ -115,9 +600,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final assistantIndex = _messages.length - 1;
 
     try {
-      final isAgent = _mode == 'agent';
+      final promptText = visionContext.isNotEmpty
+          ? '${text.trim()}\n\n[Contexto visual do ecrã agora]: $visionContext'
+          : text.trim();
+
       final stream = _aiService
-          .sendMessageStream(text.trim(), isAgentMode: isAgent)
+          .sendMessageStream(promptText)
           .timeout(
             const Duration(seconds: 90),
             onTimeout: (sink) {
@@ -149,10 +637,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final action = _aiService.parseAction(accumulated);
 
       if (action != null) {
-        // If it's an action, we remove the raw JSON message from display
+        // Extract the AI's conversational text (everything outside the {...})
+        // and show it in the chat — the user sees the explanation AND the execution.
+        final jsonStart = accumulated.indexOf('{');
+        final aiText =
+            (jsonStart > 0 ? accumulated.substring(0, jsonStart) : '')
+                .replaceAll(RegExp(r'```[a-z]*'), '')
+                .trim();
         setState(() {
           _messages.removeAt(assistantIndex);
+          if (aiText.isNotEmpty) {
+            _messages.add(ChatMessage(role: 'assistant', content: aiText));
+          }
         });
+        _scrollToBottom();
 
         await _showTaskProgressOverlay('Starting: ${text.trim()}');
 
@@ -165,8 +663,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _sendOverlayEvent('OVERLAY_PROGRESS', msg);
             if (mounted) {
               setState(() {
+                // Relatórios de comandos Termux (▶️/✅/❌) sem prefixo ⏳
+                final isTermuxReport =
+                    msg.startsWith('▶️') ||
+                    msg.startsWith('✅') ||
+                    msg.startsWith('❌');
                 _messages.add(
-                  ChatMessage(role: 'assistant', content: '⏳ $msg'),
+                  ChatMessage(
+                    role: 'assistant',
+                    content: isTermuxReport ? msg : '⏳ $msg',
+                  ),
                 );
               });
               _scrollToBottom();
@@ -189,25 +695,136 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           );
         });
+
+        // Relatório completo no chat — IA resume o resultado da tarefa executada
+        try {
+          final reportPrompt =
+              '''
+O utilizador pediu: "${text.trim()}"
+Ação executada: ${action.action}
+Resultado (sucesso=${result.success}):
+${result.details ?? '(sem detalhes)'}
+
+Responde ao utilizador em português natural, sem símbolos nem emojis, com um relatório curto e claro do que aconteceu:
+- O que foi feito
+- Resultado principal (inclui trechos importantes do output se houver)
+- Se falhou, explica o motivo e sugere correção
+Escreve SEMPRE o relatório com acentuação e cedilhas corretas (ex.: ação, execução, conclusão, não, já, você).
+Não uses JSON. Responde apenas texto.''';
+          final report = await _aiService.sendMessage(reportPrompt);
+          if (mounted && report.trim().isNotEmpty) {
+            setState(() {
+              _messages.add(
+                ChatMessage(role: 'assistant', content: report.trim()),
+              );
+            });
+            _scrollToBottom();
+            await _liveVoiceService.speakText(
+              SpeechFriendly.toSpeechFriendly(report.trim()),
+            );
+          }
+        } catch (e) {
+          developer.log('Relatório falhou: $e', name: 'PrivateAgent');
+        }
+
         _sendOverlayEvent(
           'OVERLAY_TASK_FINISHED',
           result.success
-              ? (result.details ?? 'Task complete.')
-              : 'Task failed: ${result.details ?? 'Unknown error'}',
+              ? (result.details ?? 'Tarefa completa.')
+              : 'Tarefa falhou: ${result.details ?? 'Erro desconhecido'}',
         );
         if (action.action != 'execute_task') {
           await _notificationService.showTaskCompleteNotification(
-            result.success ? 'Task Completed' : 'Task Failed',
+            result.success ? 'Tarefa Concluída' : 'Tarefa Falhou',
             result.details ??
                 (result.success
-                    ? 'Agent finished its goal.'
-                    : 'Agent could not complete the task.'),
+                    ? 'Agente terminou o objetivo.'
+                    : 'Agente não conseguiu completar a tarefa.'),
           );
         }
         await _saveSession();
       } else {
-        // Plain text response, we already rendered it, just speak it
-        _voiceService.speak(accumulated);
+        if (AutopilotService.instance.enabled) {
+          final candidateText = accumulated.trim();
+          if (BrainSupervisorService.shouldTriggerNextDirective(candidateText)) {
+            String currentSlaveText = candidateText;
+
+            const int maxBrainCycles = 25;
+            for (var cycle = 0; cycle < maxBrainCycles; cycle++) {
+              final brainDirective = await BrainSupervisorService.instance
+                  .issueDirectiveFromSlave(currentSlaveText);
+
+              if (brainDirective.trim().isEmpty) {
+                break;
+              }
+
+              if (mounted) {
+                setState(() {
+                  _messages.add(
+                    ChatMessage(
+                      role: 'assistant',
+                      content: 'CÉREBRO: decisão -> ${brainDirective.trim()}',
+                      authoredBy: 'cerebro',
+                    ),
+                  );
+                });
+                _scrollToBottom();
+              }
+
+              final followUpPrompt = BrainSupervisorService.buildSlavePrompt(
+                currentSlaveText,
+                brainDirective.trim(),
+              );
+              final followUpStream = _aiService
+                  .sendMessageStream(followUpPrompt)
+                  .timeout(
+                    const Duration(seconds: 90),
+                    onTimeout: (sink) {
+                      sink.addError(
+                        TimeoutException(
+                          'The model did not return visible text within 90 seconds.',
+                        ),
+                      );
+                      sink.close();
+                    },
+                  );
+
+              String followUpAccumulated = '';
+              await for (final chunk in followUpStream) {
+                followUpAccumulated += chunk;
+              }
+
+              final normalizedFollowUp = followUpAccumulated.trim();
+              if (normalizedFollowUp.isEmpty) {
+                break;
+              }
+
+              if (mounted) {
+                setState(() {
+                  _messages.add(
+                    ChatMessage(
+                      role: 'assistant',
+                      content: normalizedFollowUp,
+                    ),
+                  );
+                });
+                _scrollToBottom();
+              }
+
+              currentSlaveText = normalizedFollowUp;
+              if (!BrainSupervisorService.shouldContinueLoop(brainDirective)) {
+                break;
+              }
+            }
+
+            await _saveSession();
+          }
+        }
+
+        // Plain text response — usa LiveVoiceService TTS também para chat simples (sem notificação da app)
+        await _liveVoiceService.speakText(
+          SpeechFriendly.toSpeechFriendly(accumulated.trim()),
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -232,6 +849,201 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _updateOverlayState();
       }
     }
+  }
+
+  /// Executa uma decisão do Autopiloto. Tudo o que a IA faz sozinha entra no
+  /// chat com [ChatMessage.authoredBy] = 'autopiloto' para ficar selado.
+  Future<void> _runAutopilotDecision(AutopilotDecision decision) async {
+    if (!mounted || _isLoading || _actionHandler.isTaskRunning) return;
+
+    final actionJson = decision.action;
+    if (actionJson == null) return;
+
+    final action = AgentAction.fromJson({
+      ...actionJson,
+      'response': decision.message,
+    });
+    if (!AgentAction.availableActions.contains(action.action)) {
+      developer.log(
+        'Autopiloto: ação desconhecida "${action.action}" descartada',
+        name: 'Autopilot',
+      );
+      return;
+    }
+
+    if (decision.message.trim().isNotEmpty) {
+      setState(() {
+        _messages.add(
+          ChatMessage(
+            role: 'assistant',
+            content: decision.message.trim(),
+            authoredBy: 'autopiloto',
+          ),
+        );
+      });
+      _scrollToBottom();
+    }
+
+    _sendOverlayEvent('OVERLAY_PROGRESS', 'Autopiloto: ${action.action}');
+    final result = await _actionHandler.execute(
+      action,
+      aiService: _aiService,
+      onProgress: (msg) {
+        _sendOverlayEvent('OVERLAY_PROGRESS', msg);
+      },
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _messages.add(
+        ChatMessage(
+          role: 'assistant',
+          content: result.success
+              ? (action.response.isNotEmpty
+                    ? action.response
+                    : (result.details ?? 'Feito.'))
+              : '⚠️ ${result.details ?? 'Ação falhou.'}',
+          actionResult: result,
+          authoredBy: 'autopiloto',
+        ),
+      );
+    });
+    _scrollToBottom();
+    await _saveSession();
+    _sendOverlayEvent(
+      'OVERLAY_TASK_FINISHED',
+      result.success ? 'Autopiloto: feito.' : 'Autopiloto: falhou.',
+    );
+
+    // O Autopiloto vê a própria resposta — reage ao resultado e decide de novo.
+    try {
+      final follow = await _aiService.sendTaskMessage(
+        _autopilotFollowSystem,
+        'A tua decisão foi executada com sucesso=${result.success}.\n'
+        'Resultado: ${result.details ?? '(sem detalhes)'}\n'
+        'Se isto criou algum problema, diz o que fazer a seguir em uma frase. '
+        'Se estiver tudo bem, responde exatamente: OK',
+      );
+      final text = follow.content.trim();
+      if (mounted && text.isNotEmpty && text.toUpperCase() != 'OK') {
+        setState(() {
+          _messages.add(
+            ChatMessage(
+              role: 'assistant',
+              content: text,
+              authoredBy: 'autopiloto',
+            ),
+          );
+        });
+        _scrollToBottom();
+        await _saveSession();
+      }
+    } catch (e) {
+      developer.log('Autopiloto follow-up falhou: $e', name: 'Autopilot');
+    }
+  }
+
+  static const String _autopilotFollowSystem = '''
+You are PrivateAgent's Autopilot, reviewing the result of an action you just ran
+on your own. Reply in natural Portuguese, one short sentence, no markdown, no
+emojis, correct accents. If everything went well, reply exactly: OK
+''';
+
+  /// Fotografia do estado que o telemóvel empurra para o hub do PC.
+  Future<Map<String, dynamic>> _collectSyncState() async {
+    Map<String, dynamic> system = {};
+    try {
+      final m = await SystemMonitorService.instance.snapshot();
+      system = {
+        'cpuPercent': m.cpuPercent,
+        'ramPercent': m.ramPercent,
+        'ramUsedMb': m.ramUsedMb,
+        'ramTotalMb': m.ramTotalMb,
+        'batteryPercent': m.batteryPercent,
+      };
+    } catch (_) {}
+
+    final autopilot = AutopilotService.instance;
+    final notes = SelfAwarenessService.instance.notes
+        .take(50)
+        .map(
+          (n) => {
+            'severity': n.severity,
+            'source': n.source,
+            'text': n.text,
+            'timestamp': n.timestamp.toIso8601String(),
+          },
+        )
+        .toList();
+
+    return {
+      'status': {
+        'system': system,
+        'autopilot': {
+          'enabled': autopilot.enabled,
+          'sentThisHour': autopilot.sentThisHour,
+          'maxPerHour': autopilot.maxPerHour,
+          'thinking': autopilot.thinking,
+        },
+        'task': {
+          'running': _actionHandler.isTaskRunning,
+          'label': _isLoading ? 'a processar' : null,
+        },
+      },
+      'messages': _messages.map((m) {
+        final j = m.toJson();
+        j['author'] = m.isAutopilot ? 'autopiloto' : m.role;
+        return j;
+      }).toList(),
+      'selfNotes': notes,
+    };
+  }
+
+  /// Executa uma ação enviada pela GUI do PC.
+  Future<void> _handleGuiAction(
+    String actionName,
+    Map<String, dynamic> params,
+  ) async {
+    if (!mounted || _isLoading || _actionHandler.isTaskRunning) return;
+    final action = AgentAction(
+      action: actionName,
+      params: params,
+      response: '',
+    );
+    if (!AgentAction.availableActions.contains(actionName)) return;
+
+    setState(() {
+      _messages.add(
+        ChatMessage(
+          role: 'user',
+          content: '[PC] ação: $actionName',
+          authoredBy: 'pc',
+        ),
+      );
+    });
+    _scrollToBottom();
+
+    final result = await _actionHandler.execute(
+      action,
+      aiService: _aiService,
+      onProgress: (msg) => _sendOverlayEvent('OVERLAY_PROGRESS', msg),
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _messages.add(
+        ChatMessage(
+          role: 'assistant',
+          content: result.success
+              ? (result.details ?? 'Feito.')
+              : '⚠️ ${result.details ?? 'Ação falhou.'}',
+          actionResult: result,
+          authoredBy: 'pc',
+        ),
+      );
+    });
+    _scrollToBottom();
+    await _saveSession();
   }
 
   Future<void> _showTaskProgressOverlay(String message) async {
@@ -288,36 +1100,111 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
+    // After a short delay so the layout (real maxScrollExtent) is available.
+    Future.delayed(const Duration(milliseconds: 80), () {
+      if (!mounted || !_scrollController.hasClients) return;
+      try {
         _scrollController.animateTo(
           _scrollController.position.maxScrollExtent,
           duration: const Duration(milliseconds: 300),
           curve: Curves.easeOut,
         );
+      } catch (_) {
+        _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
       }
     });
   }
 
+  void _onScrollChanged() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final atBottom = (pos.maxScrollExtent - pos.pixels) < 120.0; // near the end
+    if (_showScrollDown == atBottom) {
+      // First layout with real content: open the app already at the last message
+      if (!_autoScrollOnce && pos.maxScrollExtent > 0) {
+        _autoScrollOnce = true;
+        try {
+          _scrollController.jumpTo(pos.maxScrollExtent);
+        } catch (_) {}
+      }
+      setState(() => _showScrollDown = !atBottom);
+    }
+  }
+
+  void _jumpToBottom() {
+    _autoScrollOnce = true;
+    _scrollToBottom();
+  }
+
   Future<void> _toggleVoice() async {
+    // Chamada tipo ChatGPT — abre CallScreen DIRETO (sem depender da notificação CallKit)
+    if (_isLive) {
+      await _liveVoiceService.toggleMute();
+      return;
+    }
     if (_isListening) {
-      await _voiceService.stopListening();
+      _liveVoiceService.stopSingleListen();
+      await _endCallKit();
       setState(() => _isListening = false);
       return;
     }
+    // Abre ecrã de chamada imediatamente — mic inicia dentro do CallScreen
+    _openCallScreen(isLive: false);
+  }
 
-    setState(() => _isListening = true);
+  void _onTextChanged() {
+    // Rebuild para alternar entre o botão mic (caixa vazia) e o enviar.
+    if (!mounted) return;
+    setState(() {});
+  }
 
-    await _voiceService.startListening(
-      onResult: (text) {
-        _sendMessage(text);
-      },
-      onDone: () {
-        if (mounted) {
-          setState(() => _isListening = false);
-        }
-      },
-    );
+  /// Mudo das respostas de voz da IA (indica estado local e envia ao serviço).
+  Future<void> _toggleOutputMute() async {
+    final next = !_outputMuted;
+    setState(() => _outputMuted = next);
+    await _liveVoiceService.setOutputMuted(next);
+  }
+
+  /// Ditado estilo WhatsApp (press-and-hold): precionar grava; largar envia.
+  /// O envio acontece via speech_final publicado pelo serviço ao parar (release).
+  Future<void> _micPressed() async {
+    if (_isLoading) return;
+    final session = ++_micSession;
+    if (_isListening) {
+      await _liveVoiceService.stopSingleListen();
+      setState(() => _isListening = false);
+      return;
+    }
+    final mic = await Permission.microphone.request();
+    if (!mic.isGranted) {
+      setState(() => _liveStatus = 'Permissão de microfone necessária.');
+      return;
+    }
+    // Limpa estado antigo do serviço antes de iniciar (evita "vermelho mas
+    // sem transcrição" por isListening/isCallkitListen preso no reconhecedor).
+    await _liveVoiceService.stopSingleListen();
+    // Se largou entretanto, abandona o arranque.
+    if (session != _micSession) return;
+    await _liveVoiceService.startSingleListen();
+    if (session != _micSession) {
+      // Largou antes do arranque terminar — pára imediatamente.
+      await _liveVoiceService.stopSingleListen();
+      return;
+    }
+    setState(() {
+      _isListening = true;
+      _liveStatus = 'Falando… solta para enviar';
+    });
+  }
+
+  Future<void> _micReleased() async {
+    // Invalida qualquer arranque pendente (toque/largada rápida).
+    _micSession++;
+    await _liveVoiceService.stopSingleListen();
+    setState(() {
+      _isListening = false;
+      _liveStatus = 'Enviando…';
+    });
   }
 
   void _startNewChat() {
@@ -350,10 +1237,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    SelfAwarenessService.instance.stop();
     _overlayHistoryTimer?.cancel();
+    _liveSubscription?.cancel();
+    _callkitSubscription?.cancel();
+    _textController.removeListener(_onTextChanged);
+    if (_currentCallId.isNotEmpty) {
+      FlutterCallkitIncoming.endAllCalls();
+    }
     _textController.dispose();
     _scrollController.dispose();
-    _voiceService.dispose();
     _telegramService.dispose();
     super.dispose();
   }
@@ -479,31 +1372,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: isDark
-          ? const Color(0xFF0C0A15)
-          : const Color(0xFFFFFFFF),
+      backgroundColor: isFutureMode()
+          ? FutureColors.bg
+          : (isDark ? const Color(0xFF050A0F) : const Color(0xFF14171E)),
       appBar: AppBar(
-        title: RichText(
-          text: TextSpan(
-            style: TextStyle(
-              fontSize: 20,
-              color: isDark ? Colors.white : const Color(0xFF1E293B),
-            ),
-            children: [
-              TextSpan(
-                text: 'Private',
-                style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  color: Theme.of(context).colorScheme.primary,
-                  letterSpacing: -0.5,
-                ),
-              ),
-              const TextSpan(
-                text: 'Agent',
-                style: TextStyle(
-                  fontWeight: FontWeight.w400,
-                  letterSpacing: -0.5,
-                ),
+        title: Text(
+          'KALI AGENT',
+          style: TextStyle(
+            fontFamily: 'monospace',
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 2,
+            color: Theme.of(context).colorScheme.primary,
+            shadows: [
+              Shadow(
+                color: Theme.of(
+                  context,
+                ).colorScheme.primary.withValues(alpha: 0.4),
+                blurRadius: 8,
               ),
             ],
           ),
@@ -518,6 +1404,43 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
         actions: [
+          // Monitorização em tempo real
+          IconButton(
+            icon: const Icon(Icons.monitor_heart_outlined),
+            tooltip: 'System monitor',
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => MonitorScreen(onBrainOrder: _sendBrainDirective),
+                ),
+              );
+            },
+          ),
+          // Unified live voice toggle — same chat, no separate screen
+          IconButton(
+            icon: Icon(
+              _isLive ? Icons.live_tv_rounded : Icons.live_tv_outlined,
+              color: _isLive ? Colors.greenAccent : null,
+            ),
+            tooltip: _isLive ? 'Stop live voice' : 'Live voice',
+            onPressed: _toggleLive,
+          ),
+          IconButton(
+            icon: const Icon(Icons.terminal),
+            tooltip: 'Terminal',
+            onPressed: () async {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => TerminalScreen(
+                    termuxBridge: _actionHandler.termuxBridge,
+                    kaliBridge: _actionHandler.kaliBridge,
+                  ),
+                ),
+              );
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.add_comment_outlined),
             tooltip: 'New chat',
@@ -535,6 +1458,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     shizukuService: _actionHandler.shizuku,
                     screenAutomationService: _actionHandler.screenAutomation,
                     telegramService: _telegramService,
+                    kaliBridge: _actionHandler.kaliBridge,
                   ),
                 ),
               );
@@ -559,8 +1483,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
           Column(
             children: [
-              // Pill selector switcher
-              _buildModeSelector(isDark),
+              // Cabeçalho hacker com monitorização em tempo real
+              HackerHeader(
+                onTap: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => MonitorScreen(onBrainOrder: _sendBrainDirective),
+                    ),
+                  );
+                },
+              ),
+
+              // Pill selector — live voice status (só aparece durante live)
+              if (_isLive) _buildModeSelector(isDark),
 
               // API key warning banner
               if (!_aiService.isConfigured)
@@ -607,6 +1543,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 screenAutomationService:
                                     _actionHandler.screenAutomation,
                                 telegramService: _telegramService,
+                                kaliBridge: _actionHandler.kaliBridge,
                               ),
                             ),
                           );
@@ -618,22 +1555,89 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
 
-              // Chat content area
+              // Chat content area (mensagens + buffer de voz à direita)
               Expanded(
-                child: _messages.isEmpty
-                    ? _buildEmptyState(isDark)
-                    : ListView.builder(
-                        controller: _scrollController,
-                        physics: const BouncingScrollPhysics(),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 8,
-                        ),
-                        itemCount: _messages.length,
-                        itemBuilder: (context, index) {
-                          return MessageBubble(message: _messages[index]);
-                        },
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          _messages.isEmpty
+                              ? _buildEmptyState(isDark)
+                              : ListView.builder(
+                                  controller: _scrollController,
+                                  physics: const BouncingScrollPhysics(),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 8,
+                                  ),
+                                  itemCount: _messages.length,
+                                  itemBuilder: (context, index) {
+                                    return MessageBubble(
+                                      message: _messages[index],
+                                    );
+                                  },
+                                ),
+                          // Floating scroll-to-bottom button (↓)
+                          if (_showScrollDown)
+                            Positioned(
+                              right: 12,
+                              bottom: 8,
+                              child: Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  onTap: _jumpToBottom,
+                                  customBorder: const CircleBorder(),
+                                  child: Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: isFutureMode()
+                                          ? FutureColors.surfaceHigh
+                                          : (isDark
+                                                ? const Color(0xFF2A2D3A)
+                                                : Colors.white),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withOpacity(0.25),
+                                          blurRadius: 8,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                      border: Border.all(
+                                        color: isFutureMode()
+                                            ? FutureColors.border.withValues(
+                                                alpha: 0.4,
+                                              )
+                                            : Colors.greenAccent.withOpacity(
+                                                0.4,
+                                              ),
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.keyboard_arrow_down,
+                                      color: isFutureMode()
+                                          ? FutureColors.border
+                                          : Colors.greenAccent,
+                                      size: 30,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
+                    ),
+                    VoiceBufferMeter(
+                      isSpeaking: _isSpeaking,
+                      isListening: _isListening,
+                      outputMuted: _outputMuted,
+                      onToggleMute: _toggleOutputMute,
+                    ),
+                  ],
+                ),
               ),
 
               // Think loading indicator
@@ -708,7 +1712,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildDrawer(BuildContext context, bool isDark) {
-    final drawerBg = isDark ? const Color(0xFF0B0F19) : const Color(0xFFF8FAFC);
+    final drawerBg = isFutureMode()
+        ? FutureColors.surface
+        : (isDark ? const Color(0xFF0B0F19) : const Color(0xFFF8FAFC));
     final textStyle = TextStyle(
       color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569),
       fontWeight: FontWeight.w600,
@@ -736,13 +1742,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             alignment: Alignment.centerLeft,
             child: Row(
               children: [
-                Icon(
-                  Icons.smart_toy_rounded,
-                  color: Theme.of(context).primaryColor,
-                  size: 26,
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.asset(
+                    'assets/kali_ai_agent.png',
+                    width: 30,
+                    height: 30,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Icon(
+                      Icons.two_k,
+                      color: Theme.of(context).colorScheme.primary,
+                      size: 26,
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 12),
-                Text('PrivateAgent', style: headerStyle),
+                Text('Kali Agent', style: headerStyle),
               ],
             ),
           ),
@@ -800,11 +1815,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
-          const Divider(indent: 16, endIndent: 16, height: 20),
-
-          // Section CHAT HISTORY
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
@@ -956,6 +1968,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     shizukuService: _actionHandler.shizuku,
                     screenAutomationService: _actionHandler.screenAutomation,
                     telegramService: _telegramService,
+                    kaliBridge: _actionHandler.kaliBridge,
                   ),
                 ),
               );
@@ -981,12 +1994,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 shape: BoxShape.circle,
                 gradient: RadialGradient(
                   colors: [
-                    isDark
-                        ? const Color(0xFF6366F1).withOpacity(0.24)
-                        : const Color(0xFF4F46E5).withOpacity(0.12),
-                    isDark
-                        ? const Color(0xFF6366F1).withOpacity(0)
-                        : const Color(0xFF4F46E5).withOpacity(0),
+                    isFutureMode()
+                        ? const Color(0xFF00E5FF).withOpacity(0.22)
+                        : (isDark
+                              ? const Color(0xFF6366F1).withOpacity(0.24)
+                              : const Color(0xFF4F46E5).withOpacity(0.12)),
+                    isFutureMode()
+                        ? const Color(0xFF00E5FF).withOpacity(0)
+                        : (isDark
+                              ? const Color(0xFF6366F1).withOpacity(0)
+                              : const Color(0xFF4F46E5).withOpacity(0)),
                   ],
                 ),
               ),
@@ -1002,12 +2019,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 shape: BoxShape.circle,
                 gradient: RadialGradient(
                   colors: [
-                    isDark
-                        ? const Color(0xFF38BDF8).withOpacity(0.18)
-                        : const Color(0xFF0EA5E9).withOpacity(0.09),
-                    isDark
-                        ? const Color(0xFF38BDF8).withOpacity(0)
-                        : const Color(0xFF0EA5E9).withOpacity(0),
+                    isFutureMode()
+                        ? const Color(0xFF00B3FF).withOpacity(0.2)
+                        : (isDark
+                              ? const Color(0xFF38BDF8).withOpacity(0.18)
+                              : const Color(0xFF0EA5E9).withOpacity(0.09)),
+                    isFutureMode()
+                        ? const Color(0xFF00B3FF).withOpacity(0)
+                        : (isDark
+                              ? const Color(0xFF38BDF8).withOpacity(0)
+                              : const Color(0xFF0EA5E9).withOpacity(0)),
                   ],
                 ),
               ),
@@ -1019,98 +2040,111 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildModeSelector(bool isDark) {
-    final activeBg = isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
-
+    // Unified single agent — show Agent badge + live status
     return Center(
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 12),
-        padding: const EdgeInsets.all(4),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
-          color: activeBg,
+          color: isFutureMode()
+              ? FutureColors.surface
+              : (isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0)),
           borderRadius: BorderRadius.circular(30),
           border: Border.all(
-            color: Theme.of(context).colorScheme.onSurface.withOpacity(0.06),
+            color: isFutureMode()
+                ? FutureColors.border.withOpacity(0.4)
+                : Theme.of(context).colorScheme.onSurface.withOpacity(0.06),
           ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _buildModeButton(
-              'chat',
-              'Chat',
-              Icons.chat_bubble_outline_rounded,
-              isDark,
-            ),
-            _buildModeButton(
-              'agent',
-              'Agent',
-              Icons.smart_toy_outlined,
-              isDark,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildModeButton(
-    String modeId,
-    String label,
-    IconData icon,
-    bool isDark,
-  ) {
-    final isSelected = _mode == modeId;
-
-    return GestureDetector(
-      onTap: () {
-        setState(() {
-          _mode = modeId;
-        });
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 300),
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(26),
-          color: isSelected
-              ? Theme.of(context).colorScheme.primary
-              : Colors.transparent,
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: Theme.of(
-                      context,
-                    ).colorScheme.primary.withOpacity(0.20),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
+            if (_isLive) ...[
+              const SizedBox(width: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: _isSpeaking
+                      ? const Color(0xFF3B82F6).withOpacity(0.2)
+                      : Colors.greenAccent.withOpacity(0.2),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: _isSpeaking
+                        ? const Color(0xFF3B82F6)
+                        : Colors.greenAccent,
+                    width: 1,
                   ),
-                ]
-              : null,
-        ),
-        child: Row(
-          children: [
-            Icon(
-              icon,
-              size: 15,
-              color: isSelected
-                  ? Colors.white
-                  : (isDark
-                        ? const Color(0xFF94A3B8)
-                        : const Color(0xFF475569)),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: TextStyle(
-                color: isSelected
-                    ? Colors.white
-                    : (isDark
-                          ? const Color(0xFF94A3B8)
-                          : const Color(0xFF475569)),
-                fontWeight: FontWeight.bold,
-                fontSize: 13,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      _isMuted
+                          ? Icons.mic_off_rounded
+                          : (_isSpeaking
+                                ? Icons.hearing_rounded
+                                : Icons.mic_rounded),
+                      size: 12,
+                      color: _isMuted
+                          ? Colors.orangeAccent
+                          : (_isSpeaking
+                                ? const Color(0xFF3B82F6)
+                                : Colors.greenAccent),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      _isMuted ? 'Muted' : (_isSpeaking ? 'Speaking' : 'Live'),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        color: _isMuted
+                            ? Colors.orangeAccent
+                            : (_isSpeaking
+                                  ? const Color(0xFF3B82F6)
+                                  : Colors.greenAccent),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
+              if (_currentTranscript.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  _currentTranscript,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: isDark ? Colors.white70 : Colors.black54,
+                  ),
+                ),
+              ],
+            ],
+            if (_isLive) ...[
+              const SizedBox(width: 6),
+              InkWell(
+                onTap: _toggleLive,
+                child: const Icon(
+                  Icons.close_rounded,
+                  size: 14,
+                  color: Colors.redAccent,
+                ),
+              ),
+              const SizedBox(width: 2),
+              InkWell(
+                onTap: () async {
+                  if (_isLive) {
+                    final muted = await _liveVoiceService.toggleMute();
+                    if (!muted) setState(() {});
+                  }
+                },
+                child: Icon(
+                  _isMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                  size: 14,
+                  color: Colors.grey,
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -1130,19 +2164,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       timeGreeting = 'Hello.';
     }
 
-    final suggestions = _mode == 'chat'
-        ? [
-            'Write a professional email',
-            'Explain quantum computing simply',
-            'Brainstorm mobile app ideas',
-            'Write a poem about robots',
-          ]
-        : [
-            'Open YouTube and search for cats',
-            'Call Mom',
-            'Set volume to 80%',
-            'What\'s on my screen?',
-          ];
+    final suggestions = [
+      'Write a professional email',
+      'Explain quantum computing simply',
+      'Open YouTube and search for cats',
+      'executa ls no termux',
+      'Set volume to 80%',
+      'What\'s on my screen?',
+    ];
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
@@ -1217,14 +2246,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           vertical: 12,
                         ),
                         decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF151D30)
-                              : Colors.white,
+                          color: isFutureMode()
+                              ? FutureColors.surface
+                              : (isDark
+                                    ? const Color(0xFF151D30)
+                                    : Colors.white),
                           borderRadius: BorderRadius.circular(16),
                           border: Border.all(
-                            color: isDark
-                                ? const Color(0xFF243049).withOpacity(0.4)
-                                : const Color(0xFFE2E8F0),
+                            color: isFutureMode()
+                                ? FutureColors.border.withOpacity(0.4)
+                                : (isDark
+                                      ? const Color(0xFF243049).withOpacity(0.4)
+                                      : const Color(0xFFE2E8F0)),
                             width: 1.2,
                           ),
                           boxShadow: [
@@ -1262,12 +2295,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildInputBar(bool isDark) {
+    final hasText = _textController.text.trim().isNotEmpty;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       decoration: const BoxDecoration(color: Colors.transparent),
       child: Row(
         children: [
-          // Glowing Voice Mic button
+          // Modo voz (dedicated icon)
           AnimatedContainer(
             duration: const Duration(milliseconds: 300),
             decoration: BoxDecoration(
@@ -1278,6 +2312,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               border: Border.all(
                 color: _isListening
                     ? Colors.redAccent
+                    : isFutureMode()
+                    ? FutureColors.border.withValues(alpha: 0.4)
                     : Theme.of(context).colorScheme.onSurface.withOpacity(0.08),
                 width: 1.2,
               ),
@@ -1297,7 +2333,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
             child: IconButton(
               icon: Icon(
-                _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                _isListening
+                    ? Icons.hearing_rounded
+                    : Icons.record_voice_over_rounded,
                 color: _isListening
                     ? Colors.white
                     : Theme.of(context).colorScheme.primary,
@@ -1314,9 +2352,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 color: Theme.of(context).cardTheme.color,
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(
-                  color: Theme.of(
-                    context,
-                  ).colorScheme.onSurface.withOpacity(0.08),
+                  color: isFutureMode()
+                      ? FutureColors.border.withValues(alpha: 0.4)
+                      : Theme.of(
+                          context,
+                        ).colorScheme.onSurface.withOpacity(0.08),
                   width: 1.2,
                 ),
                 boxShadow: [
@@ -1335,7 +2375,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       style: const TextStyle(fontSize: 14),
                       decoration: InputDecoration(
                         hintText: _isListening
-                            ? 'Listening...'
+                            ? (_currentTranscript.isNotEmpty
+                                  ? _currentTranscript
+                                  : 'Falando… solta para enviar')
                             : 'Type a command...',
                         hintStyle: TextStyle(
                           fontSize: 13,
@@ -1354,24 +2396,63 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ),
 
-                  // Solid Send button
-                  Container(
-                    margin: const EdgeInsets.only(right: 6),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                    child: IconButton(
-                      icon: const Icon(
-                        Icons.send_rounded,
-                        size: 16,
-                        color: Colors.white,
+                  // Send (com texto) / Mic (caixa vazia) — estilo WhatsApp
+                  if (hasText)
+                    Container(
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Theme.of(context).colorScheme.primary,
                       ),
-                      onPressed: _isLoading
-                          ? null
-                          : () => _sendMessage(_textController.text),
+                      child: IconButton(
+                        icon: const Icon(
+                          Icons.send_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                        onPressed: _isLoading
+                            ? null
+                            : () => _sendMessage(_textController.text),
+                      ),
+                    )
+                  else
+                    Container(
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _isListening
+                            ? Colors.redAccent
+                            : Theme.of(context).colorScheme.primary,
+                        boxShadow: [
+                          if (_isListening)
+                            BoxShadow(
+                              color: Colors.redAccent.withOpacity(0.4),
+                              blurRadius: 10,
+                              spreadRadius: 1,
+                            ),
+                        ],
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          // Press-and-hold: precionar grava, largar envia.
+                          onTapDown: _isLoading ? null : (_) => _micPressed(),
+                          onTapUp: _isLoading ? null : (_) => _micReleased(),
+                          onTapCancel: _isLoading ? null : _micReleased,
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Icon(
+                              _isListening
+                                  ? Icons.mic_rounded
+                                  : Icons.mic_none_rounded,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),

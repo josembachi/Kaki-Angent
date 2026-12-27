@@ -80,6 +80,77 @@ class ScreenAutomationService {
     }
   }
 
+  /// Double tap at coordinates.
+  Future<bool> doubleTap(double x, double y) async {
+    try {
+      final result = await _channel.invokeMethod<bool>('doubleTap', {
+        'x': x,
+        'y': y,
+      });
+      return result ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Long press at coordinates.
+  Future<bool> longPress(double x, double y, {int durationMs = 800}) async {
+    try {
+      final result = await _channel.invokeMethod<bool>('longPress', {
+        'x': x,
+        'y': y,
+        'durationMs': durationMs,
+      });
+      return result ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Drag from one point to another.
+  Future<bool> drag({
+    required double startX,
+    required double startY,
+    required double endX,
+    required double endY,
+    int durationMs = 400,
+  }) async {
+    try {
+      final result = await _channel.invokeMethod<bool>('drag', {
+        'startX': startX,
+        'startY': startY,
+        'endX': endX,
+        'endY': endY,
+        'durationMs': durationMs,
+      });
+      return result ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /// Pinch zoom at center point. [zoomIn] true = spread fingers apart.
+  Future<bool> pinch({
+    required double x,
+    required double y,
+    double spreadPx = 400,
+    bool zoomIn = true,
+    int durationMs = 500,
+  }) async {
+    try {
+      final result = await _channel.invokeMethod<bool>('pinch', {
+        'x': x,
+        'y': y,
+        'spreadPx': spreadPx,
+        'zoomIn': zoomIn,
+        'durationMs': durationMs,
+      });
+      return result ?? false;
+    } catch (e) {
+      return false;
+    }
+  }
+
   /// Get a simplified text description of the current screen for the LLM
   Future<String> getScreenDescription() async {
     final nodes = await dumpScreen();
@@ -234,6 +305,66 @@ class ScreenAutomationService {
     final screenString = buffer.toString();
     developer.log('Screen Dump Extracted:\n$screenString', name: 'ScreenAutomation');
     return screenString;
+  }
+
+  static String summarizeNodesForAgent(
+    List<Map<String, dynamic>> nodes, {
+    String? task,
+  }) {
+    if (nodes.isEmpty) {
+      return 'The screen could not be inspected. Accessibility is likely disabled or the app is not visible.';
+    }
+
+    final visible = nodes.where((node) {
+      final text = (node['text'] ?? '').toString();
+      final desc = (node['contentDescription'] ?? '').toString();
+      final isClickable = node['isClickable'] == true;
+      final isEditable = node['isEditable'] == true;
+      final isScrollable = node['isScrollable'] == true;
+      return text.trim().isNotEmpty ||
+          desc.trim().isNotEmpty ||
+          isClickable ||
+          isEditable ||
+          isScrollable;
+    }).toList();
+
+    if (visible.isEmpty) {
+      return 'The current screen appears mostly empty or not yet rendered.';
+    }
+
+    final parts = <String>[];
+    for (final node in visible.take(12)) {
+      final text = (node['text'] ?? '').toString().trim();
+      final desc = (node['contentDescription'] ?? '').toString().trim();
+      final label = text.isNotEmpty ? text : desc;
+      if (label.isEmpty) continue;
+
+      final shortened = label.length > 80 ? '${label.substring(0, 80)}...' : label;
+      final widget = node['className'] ?? 'view';
+      final type = widget.toString().split('.').last;
+
+      if (node['isEditable'] == true) {
+        parts.add('an input field labeled "$shortened"');
+      } else if (node['isClickable'] == true) {
+        parts.add('a clickable $type named "$shortened"');
+      } else {
+        parts.add('"$shortened"');
+      }
+    }
+
+    if (parts.isEmpty) {
+      return 'The screen shows interactive UI elements but no readable text.';
+    }
+
+    final lead = task != null && task.trim().isNotEmpty
+        ? 'The screen looks like it is showing: '
+        : 'The current screen appears to show: ';
+    return '$lead${parts.join(', ')}.';
+  }
+
+  Future<String> getVisualSummary({String? task}) async {
+    final nodes = await dumpScreen();
+    return summarizeNodesForAgent(nodes, task: task);
   }
 
   /// Click an element by its visible text

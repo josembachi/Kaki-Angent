@@ -1,0 +1,1 @@
+cd ~/Private-Agent/private-agent && export PATH="$PATH:$HOME/development/flutter/bin" && flutter build apk --debug

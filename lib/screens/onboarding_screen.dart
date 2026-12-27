@@ -3,6 +3,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_overlay_window/flutter_overlay_window.dart';
 import 'dart:ui';
+import '../main.dart';
 import '../config/feature_flags.dart';
 import '../services/ai_service.dart';
 import '../services/screen_automation_service.dart';
@@ -29,6 +30,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
   bool _isContactsGranted = false;
   bool _isPhoneGranted = false;
   bool _isSmsGranted = false;
+  bool _isLocationGranted = false;
   bool _isOverlayGranted = false;
 
   // AI config states
@@ -88,6 +90,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     final contactsStatus = await Permission.contacts.status;
     final phoneStatus = await Permission.phone.status;
     final smsStatus = await Permission.sms.status;
+    final locationStatus = await Permission.locationWhenInUse.status;
     final overlayGranted = FeatureFlags.floatingOverlayEnabled
         ? await FlutterOverlayWindow.isPermissionGranted()
         : false;
@@ -100,6 +103,7 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         _isContactsGranted = contactsStatus.isGranted;
         _isPhoneGranted = phoneStatus.isGranted;
         _isSmsGranted = smsStatus.isGranted;
+        _isLocationGranted = locationStatus.isGranted;
         _isOverlayGranted = overlayGranted;
       });
     }
@@ -310,7 +314,9 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         final isDark = Theme.of(context).brightness == Brightness.dark;
         showModalBottomSheet(
           context: context,
-          backgroundColor: isDark ? const Color(0xFF161329) : Colors.white,
+          backgroundColor: isFutureMode()
+            ? FutureColors.surface
+            : (isDark ? const Color(0xFF161329) : Colors.white),
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
           ),
@@ -404,9 +410,11 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
-      backgroundColor: isDark
-          ? const Color(0xFF0B0F19)
-          : const Color(0xFFF8FAFC),
+      backgroundColor: isFutureMode()
+          ? FutureColors.bg
+          : (isDark
+              ? const Color(0xFF0B0F19)
+              : const Color(0xFFF8FAFC)),
       body: Stack(
         children: [
           // Background fluid glow effect
@@ -871,6 +879,15 @@ class _OnboardingScreenState extends State<OnboardingScreen>
                   Icons.sms_rounded,
                   _isSmsGranted,
                   () => _requestPermission(Permission.sms),
+                  isDark,
+                ),
+                const SizedBox(height: 12),
+                _buildPermissionCard(
+                  'Location',
+                  'Allows the AI to know where you are, find places near you (restaurants, pharmacies, ATMs…), and monitor how many kilometers you travel.',
+                  Icons.location_on_rounded,
+                  _isLocationGranted,
+                  () => _requestPermission(Permission.locationWhenInUse),
                   isDark,
                 ),
                 const SizedBox(height: 24),
