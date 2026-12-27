@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'agent_realtime_channel.dart';
+import 'diagnostic_logger.dart';
 
 /// Client for the persistent SQLite runtime hosted by Termux.
 class TermuxBridgeService {
@@ -39,7 +40,16 @@ class TermuxBridgeService {
       uri: Uri.parse('ws://$serverHost:$serverPort/ws/events'),
       headers: {'X-Auth-Token': _token},
     );
-    _realtimeSubscription = _realtime!.events.listen(_runtimeEvents.add);
+    _realtimeSubscription = _realtime!.events.listen((event) {
+      final eventName = (event['event'] ?? event['type'] ?? 'runtime_event').toString();
+      unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', eventName,
+        status: 'RECEIVED', details: {
+          if (event['job_id'] != null) 'job_id': event['job_id'].toString(),
+        }));
+      _runtimeEvents.add(event);
+    }, onError: (Object error) {
+      unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'WEBSOCKET_ERROR', level: 'ERROR', status: 'FAILED', details: {'error': error.toString()}));
+    });
     await _realtime!.connect();
   }
 
@@ -84,6 +94,8 @@ class TermuxBridgeService {
 
   Future<Map<String, dynamic>> executeCommand(String command, {bool Function()? isCancellationRequested}) async {
     final trimmed = command.trim();
+    final startedAt = DateTime.now();
+    unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'TERMUX_COMMAND_REQUESTED', details: {'command_length': trimmed.length}));
     if (trimmed.isEmpty) return {'status': 'error', 'output': 'Comando vazio.'};
     try {
       await connectRealtime();
@@ -119,6 +131,10 @@ class TermuxBridgeService {
         if (['completed', 'failed', 'cancelled', 'interrupted'].contains(state)) {
           final parts = [data['stdout'] ?? '', data['stderr'] ?? '', data['error'] ?? '']
               .map((v) => v.toString()).where((v) => v.trim().isNotEmpty);
+          unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'TERMUX_COMMAND_FINISHED',
+            level: state == 'completed' ? 'INFO' : 'ERROR', status: state.toUpperCase(),
+            operationId: jobId, durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+            details: {'exit_code': data['exit_code']}));
           return {
             'status': state == 'completed' ? 'SUCCESS' : 'ERROR',
             'output': parts.join('\n'),
@@ -131,7 +147,8 @@ class TermuxBridgeService {
       }
       return {'status': 'error', 'output': 'Timeout ao aguardar a tarefa ' + jobId +
         '. A tarefa pode continuar no servidor.'};
-    } on SocketException {
+    } on SocketException catch (error) {
+      unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'TERMUX_COMMAND_NETWORK_ERROR', level: 'ERROR', status: 'FAILED', durationMs: DateTime.now().difference(startedAt).inMilliseconds, details: {'error': error.message}));
       return {'status': 'error', 'output': 'Servidor Termux não acessível em ' + _baseUrl + '.'};
     } on TimeoutException {
       return {'status': 'error', 'output': 'Timeout na comunicação com o runtime Termux.'};
