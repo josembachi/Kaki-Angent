@@ -136,6 +136,20 @@ class AgentJobManager {
   }
   Future<List<AgentTask>> listTasks({AgentTaskStatus? status, int limit = 100}) async =>
     (await _database.listTasks(status: status?.name, limit: limit)).map(AgentTask.fromMap).toList();
+  Future<AgentTask> waitForTask(String id, {Duration timeout = const Duration(minutes: 30)}) async {
+    final deadline = DateTime.now().add(timeout);
+    while (DateTime.now().isBefore(deadline)) {
+      final task = await getTask(id);
+      if (task == null) throw StateError('Tarefa não encontrada: ' + id);
+      if ([AgentTaskStatus.completed, AgentTaskStatus.failed,
+        AgentTaskStatus.cancelled, AgentTaskStatus.interrupted].contains(task.status)) {
+        return task;
+      }
+      await Future.delayed(const Duration(milliseconds: 400));
+    }
+    throw TimeoutException('Tempo limite ao aguardar a tarefa ' + id, timeout);
+  }
+
   Future<List<Map<String, Object?>>> getEvents(String id) => _database.listEvents(id);
   Future<void> dispose() => _events.close();
 }
