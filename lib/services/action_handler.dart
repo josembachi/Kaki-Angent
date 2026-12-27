@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../models/agent_action.dart';
 import '../models/chat_message.dart';
 import 'app_launcher_service.dart';
@@ -9,6 +10,7 @@ import 'shizuku_service.dart';
 import 'screen_automation_service.dart';
 import 'task_executor.dart';
 import 'command_task_executor.dart';
+import 'agent_job_manager.dart';
 import 'command_memory_service.dart';
 import 'ai_service.dart';
 import 'termux_bridge_service.dart';
@@ -43,6 +45,8 @@ class ActionHandler {
 
   /// The currently running command executor, if any (Task B — commands)
   CommandTaskExecutor? _currentCommandExecutor;
+  AgentJobManager? _activeJobManager;
+  String? _activeJobId;
 
   /// Execute an action and return the result
   Future<AgentActionResult> execute(
@@ -260,27 +264,62 @@ class ActionHandler {
             result = 'AI service not available for task execution.';
             break;
           }
-          // Roteamento: accessibility ON → TaskExecutor (UI), OFF → CommandTaskExecutor (comandos)
-          final accessibilityOn = await _screenAutomation.isServiceRunning();
-          if (accessibilityOn) {
-            _currentExecutor = TaskExecutor(
-              aiService: aiService,
-              screenService: _screenAutomation,
-              appLauncher: _appLauncher,
-              shizukuService: _shizuku,
-              onProgress: onProgress,
+          // Cada tarefa multi-etapas é registada em SQLite antes de executar.
+          final manager = AgentJobManager(
+            runner: (taskGoal, report, isCancellationRequested) async {
+              final accessibilityOn = await _screenAutomation.isServiceRunning();
+              if (accessibilityOn) {
+                final executor = TaskExecutor(
+                  aiService: aiService,
+                  screenService: _screenAutomation,
+                  appLauncher: _appLauncher,
+                  shizukuService: _shizuku,
+                  onProgress: (message) => report(message),
+                );
+                _currentExecutor = executor;
+                final watcher = Timer.periodic(const Duration(milliseconds: 250), (_) {
+                  if (isCancellationRequested()) executor.cancel();
+                });
+                try {
+                  return await executor.executeTask(taskGoal);
+                } finally {
+                  watcher.cancel();
+                  _currentExecutor = null;
+                }
+              }
+              final executor = CommandTaskExecutor(
+                aiService: aiService,
+                termuxBridge: _termuxBridge,
+                kaliBridge: _kaliBridge,
+                onProgress: (message) => report(message),
+              );
+              _currentCommandExecutor = executor;
+              final watcher = Timer.periodic(const Duration(milliseconds: 250), (_) {
+                if (isCancellationRequested()) executor.cancel();
+              });
+              try {
+                return await executor.execute(taskGoal);
+              } finally {
+                watcher.cancel();
+                _currentCommandExecutor = null;
+              }
+            },
+          );
+          await manager.initialize();
+          final task = await manager.createTask(goal, metadata: {'source': 'chat_action'});
+          _activeJobManager = manager;
+          _activeJobId = task.id;
+          try {
+            await manager.startTask(task.id);
+            final completed = await manager.waitForTask(
+              task.id,
+              timeout: const Duration(minutes: 31),
             );
-            result = await _currentExecutor!.executeTask(goal);
-            _currentExecutor = null;
-          } else {
-            _currentCommandExecutor = CommandTaskExecutor(
-              aiService: aiService,
-              termuxBridge: _termuxBridge,
-              kaliBridge: _kaliBridge,
-              onProgress: onProgress,
-            );
-            result = await _currentCommandExecutor!.execute(goal);
-            _currentCommandExecutor = null;
+            result = completed.result ?? completed.error ?? completed.status.name;
+          } finally {
+            _activeJobManager = null;
+            _activeJobId = null;
+            await manager.dispose();
           }
           break;
 
@@ -366,6 +405,9 @@ class ActionHandler {
   void cancelTask() {
     _currentExecutor?.cancel();
     _currentCommandExecutor?.cancel();
+    final manager = _activeJobManager;
+    final id = _activeJobId;
+    if (manager != null && id != null) unawaited(manager.requestCancel(id));
   }
 
   /// Usuário deu ordem/cancelamento por voz durante execução
