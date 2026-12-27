@@ -92,10 +92,10 @@ class TermuxBridgeService {
     } catch (_) { return false; }
   }
 
-  Future<Map<String, dynamic>> executeCommand(String command, {bool Function()? isCancellationRequested}) async {
+  Future<Map<String, dynamic>> executeCommand(String command, {bool Function()? isCancellationRequested, String? traceId}) async {
     final trimmed = command.trim();
     final startedAt = DateTime.now();
-    unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'TERMUX_COMMAND_REQUESTED', details: {'command_length': trimmed.length}));
+    unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'TERMUX_COMMAND_REQUESTED', traceId: traceId, status: 'SENT', details: {'command': trimmed.length > 1000 ? trimmed.substring(0, 1000) : trimmed}));
     if (trimmed.isEmpty) return {'status': 'error', 'output': 'Comando vazio.'};
     try {
       await connectRealtime();
@@ -110,6 +110,7 @@ class TermuxBridgeService {
           created.statusCode.toString() + '): ' + created.body};
       }
       final jobId = jsonDecode(created.body)['id']?.toString();
+      unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'TASK_ACCEPTED_BY_RUNTIME', traceId: traceId, status: 'ACCEPTED', operationId: jobId));
       if (jobId == null || jobId.isEmpty) {
         return {'status': 'error', 'output': 'O runtime não devolveu um identificador de tarefa.'};
       }
@@ -133,8 +134,8 @@ class TermuxBridgeService {
               .map((v) => v.toString()).where((v) => v.trim().isNotEmpty);
           unawaited(DiagnosticLogger.instance.log('COMMAND_ENGINE', 'TERMUX_COMMAND_FINISHED',
             level: state == 'completed' ? 'INFO' : 'ERROR', status: state.toUpperCase(),
-            operationId: jobId, durationMs: DateTime.now().difference(startedAt).inMilliseconds,
-            details: {'exit_code': data['exit_code']}));
+            traceId: traceId, operationId: jobId, durationMs: DateTime.now().difference(startedAt).inMilliseconds,
+            details: {'exit_code': data['exit_code'], 'stdout_characters': (data['stdout'] ?? '').toString().length, 'stderr_characters': (data['stderr'] ?? '').toString().length, 'output_preview': parts.join('\\n').length > 1200 ? parts.join('\\n').substring(0, 1200) : parts.join('\\n')}));
           return {
             'status': state == 'completed' ? 'SUCCESS' : 'ERROR',
             'output': parts.join('\n'),
