@@ -338,6 +338,8 @@ class ActionHandler {
               task.id,
               timeout: const Duration(minutes: 31),
             );
+            actionSucceeded = completed.status == AgentTaskStatus.completed;
+            unawaited(DiagnosticLogger.instance.log('BACKGROUND_JOB', 'BACKGROUND_TASK_FINAL_STATUS', traceId: traceId, level: actionSucceeded ? 'INFO' : 'ERROR', status: completed.status.name.toUpperCase(), operationId: task.id, details: {'progress': completed.progress}));
             result = completed.result ?? completed.error ?? completed.status.name;
           } finally {
             _activeJobManager = null;
