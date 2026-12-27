@@ -59,6 +59,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final List<ChatMessage> _messages = [];
   bool _isLoading = false;
   bool _isListening = false;
+  String _activityStatus = '';
+  final List<String> _activityEvents = [];
 
   // Scroll-to-bottom: show the ↓ button only when the user scrolled up
   bool _showScrollDown = false;
@@ -496,72 +498,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _sendBrainDirective(String directive) async {
-    final text = directive.trim();
-    if (text.isEmpty) return;
-    if (!AutopilotService.instance.enabled) return;
-
-    if (mounted) {
-      setState(() {
-        _messages.add(
-          ChatMessage(
-            role: 'assistant',
-            content: 'CÉREBRO: objetivo ativo — $text',
-            authoredBy: 'cerebro',
-          ),
-        );
-      });
-      _scrollToBottom();
-    }
-
-    final prompt = BrainSupervisorService.buildSlavePrompt(
-      'Objetivo direto do cérebro: $text',
-      BrainSupervisorService.buildMissionRule(text),
-    );
-    final stream = _aiService.sendMessageStream(prompt).timeout(
-      const Duration(seconds: 90),
-      onTimeout: (sink) {
-        sink.addError(
-          TimeoutException(
-            'The model did not return visible text within 90 seconds.',
-          ),
-        );
-        sink.close();
-      },
-    );
-
-    String accumulated = '';
-    await for (final chunk in stream) {
-      accumulated += chunk;
-      if (mounted) {
-        setState(() {
-          _messages.add(
-            ChatMessage(
-              role: 'assistant',
-              content: accumulated,
-            ),
-          );
-        });
-        _scrollToBottom();
-      }
-    }
-
-    if (mounted && accumulated.trim().isEmpty) {
-      setState(() {
-        _messages.add(
-          ChatMessage(
-            role: 'assistant',
-            content: 'CÉREBRO: sem resposta final do escravo.',
-            authoredBy: 'cerebro',
-          ),
-        );
-      });
-      _scrollToBottom();
-    }
-
-    await _saveSession();
-  }
-
   Future<void> _sendMessage(String text) async {
     if (text.trim().isEmpty) return;
 
@@ -586,6 +522,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() {
       _messages.add(userMessage);
       _isLoading = true;
+      _activityStatus = 'A enviar o pedido à IA...';
+      _activityEvents.clear();
     });
     _updateOverlayState();
     _textController.clear();
@@ -604,6 +542,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? '${text.trim()}\n\n[Contexto visual do ecrã agora]: $visionContext'
           : text.trim();
 
+      if (mounted) {
+        setState(() => _activityStatus = 'A receber resposta da IA...');
+      }
       final stream = _aiService
           .sendMessageStream(promptText)
           .timeout(
@@ -632,6 +573,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
       await _saveSession();
+      if (mounted) {
+        setState(() => _activityStatus = 'A interpretar a resposta...');
+      }
 
       // Check if it's an action
       final action = _aiService.parseAction(accumulated);
@@ -652,6 +596,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
         _scrollToBottom();
 
+        if (mounted) {
+          setState(() => _activityStatus = 'A preparar a execução: ${action.action.replaceAll('_', ' ')}');
+        }
         await _showTaskProgressOverlay('Starting: ${text.trim()}');
 
         // Execute the action (pass aiService for multi-step tasks)
@@ -661,22 +608,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onProgress: (msg) {
             developer.log('Task progress: $msg', name: 'PrivateAgent');
             _sendOverlayEvent('OVERLAY_PROGRESS', msg);
-            if (mounted) {
-              setState(() {
-                // Relatórios de comandos Termux (▶️/✅/❌) sem prefixo ⏳
-                final isTermuxReport =
-                    msg.startsWith('▶️') ||
-                    msg.startsWith('✅') ||
-                    msg.startsWith('❌');
-                _messages.add(
-                  ChatMessage(
-                    role: 'assistant',
-                    content: isTermuxReport ? msg : '⏳ $msg',
-                  ),
-                );
-              });
-              _scrollToBottom();
-            }
+            _recordActivity(msg);
           },
         );
 
@@ -697,6 +629,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
 
         // Relatório completo no chat — IA resume o resultado da tarefa executada
+        if (mounted) {
+          setState(() => _activityStatus = 'A verificar o resultado e a preparar o relatório...');
+        }
         try {
           final reportPrompt =
               '''
@@ -759,6 +694,7 @@ Não uses JSON. Responde apenas texto.''';
               }
 
               if (mounted) {
+                _recordActivity('Cérebro: nova instrução recebida.');
                 setState(() {
                   _messages.add(
                     ChatMessage(
@@ -844,6 +780,8 @@ Não uses JSON. Responde apenas texto.''';
       if (mounted) {
         setState(() {
           _isLoading = false;
+          _activityStatus = '';
+          _activityEvents.clear();
         });
         _scrollToBottom();
         _updateOverlayState();
@@ -1412,7 +1350,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
               await Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => MonitorScreen(onBrainOrder: _sendBrainDirective),
+                  builder: (_) => const MonitorScreen(),
                 ),
               );
             },
@@ -1485,11 +1423,12 @@ emojis, correct accents. If everything went well, reply exactly: OK
             children: [
               // Cabeçalho hacker com monitorização em tempo real
               HackerHeader(
+                compact: true,
                 onTap: () async {
                   await Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => MonitorScreen(onBrainOrder: _sendBrainDirective),
+                      builder: (_) => const MonitorScreen(),
                     ),
                   );
                 },
@@ -1569,8 +1508,8 @@ emojis, correct accents. If everything went well, reply exactly: OK
                                   controller: _scrollController,
                                   physics: const BouncingScrollPhysics(),
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 8,
+                                    horizontal: 10,
+                                    vertical: 6,
                                   ),
                                   itemCount: _messages.length,
                                   itemBuilder: (context, index) {
@@ -1630,77 +1569,18 @@ emojis, correct accents. If everything went well, reply exactly: OK
                         ],
                       ),
                     ),
-                    VoiceBufferMeter(
-                      isSpeaking: _isSpeaking,
-                      isListening: _isListening,
-                      outputMuted: _outputMuted,
-                      onToggleMute: _toggleOutputMute,
-                    ),
+                    if (_isLive || _isListening || _isSpeaking || _outputMuted)
+                      VoiceBufferMeter(
+                        isSpeaking: _isSpeaking,
+                        isListening: _isListening,
+                        outputMuted: _outputMuted,
+                        onToggleMute: _toggleOutputMute,
+                      ),
                   ],
                 ),
               ),
 
-              // Think loading indicator
-              if (_isLoading)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.start,
-                    children: [
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            Colors.indigoAccent,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Thinking...',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: isDark
-                              ? const Color(0xFF9E9BAC)
-                              : const Color(0xFF6C6A7C),
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton.icon(
-                        onPressed: () {
-                          _actionHandler.cancelTask();
-                          setState(() {
-                            _isLoading = false;
-                          });
-                        },
-                        icon: const Icon(
-                          Icons.stop_circle_rounded,
-                          size: 16,
-                          color: Colors.redAccent,
-                        ),
-                        label: const Text(
-                          'Stop',
-                          style: TextStyle(
-                            color: Colors.redAccent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              if (_isLoading) _buildActivityPanel(isDark),
 
               // Custom Input bar
               _buildInputBar(isDark),
@@ -2294,10 +2174,84 @@ emojis, correct accents. If everything went well, reply exactly: OK
     );
   }
 
+  void _recordActivity(String message) {
+    final clean = message.trim();
+    if (clean.isEmpty || !mounted) return;
+    setState(() {
+      _activityStatus = clean;
+      _activityEvents.add(clean);
+      if (_activityEvents.length > 4) _activityEvents.removeAt(0);
+    });
+  }
+
+  Widget _buildActivityPanel(bool isDark) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final muted = Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.62);
+    final recent = _activityEvents.skip(_activityEvents.length > 3 ? _activityEvents.length - 3 : 0);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 15,
+                height: 15,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(accent),
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  _activityStatus.isEmpty ? 'A processar pedido...' : _activityStatus,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Cancelar tarefa em execução',
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                onPressed: _actionHandler.isTaskRunning
+                    ? () {
+                        _actionHandler.cancelTask();
+                        _recordActivity('Cancelamento solicitado...');
+                      }
+                    : null,
+                icon: const Icon(Icons.stop_circle_outlined, color: Colors.redAccent, size: 20),
+              ),
+            ],
+          ),
+          if (_activityEvents.length > 1)
+            ...recent.map((event) => Padding(
+              padding: const EdgeInsets.only(left: 24, top: 2),
+              child: Text(
+                event,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10, color: muted),
+              ),
+            )),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInputBar(bool isDark) {
     final hasText = _textController.text.trim().isNotEmpty;
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
       decoration: const BoxDecoration(color: Colors.transparent),
       child: Row(
         children: [
@@ -2378,7 +2332,7 @@ emojis, correct accents. If everything went well, reply exactly: OK
                             ? (_currentTranscript.isNotEmpty
                                   ? _currentTranscript
                                   : 'Falando… solta para enviar')
-                            : 'Type a command...',
+                            : 'Escreve uma mensagem ou dá uma ordem...',
                         hintStyle: TextStyle(
                           fontSize: 13,
                           color: isDark ? Colors.grey[600] : Colors.grey[400],
