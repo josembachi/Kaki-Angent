@@ -2389,22 +2389,45 @@ emojis, correct accents. If everything went well, reply exactly: OK
                             ),
                         ],
                       ),
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          customBorder: const CircleBorder(),
-                          // Press-and-hold: precionar grava, largar envia.
-                          onTapDown: _isLoading ? null : (_) => _micPressed(),
-                          onTapUp: _isLoading ? null : (_) => _micReleased(),
-                          onTapCancel: _isLoading ? null : _micReleased,
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Icon(
-                              _isListening
-                                  ? Icons.mic_rounded
-                                  : Icons.mic_none_rounded,
-                              size: 16,
-                              color: Colors.white,
+                      child: SizedBox(
+                        // Área de toque fixa e generosa: o botão pode crescer
+                        // sem perder o tracking do dedo durante a gravação.
+                        width: 84,
+                        height: 84,
+                        child: Center(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            // Press-and-hold: pressionar grava, largar envia.
+                            onTapDown: _isLoading ? null : (_) => _micPressed(),
+                            onTapUp: _isLoading ? null : (_) => _micReleased(),
+                            onTapCancel: _isLoading ? null : _micReleased,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 180),
+                              curve: Curves.easeOutCubic,
+                              width: _isListening ? 68 : 48,
+                              height: _isListening ? 68 : 48,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _isListening
+                                    ? Colors.redAccent
+                                    : Theme.of(context).colorScheme.primary,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  if (_isListening)
+                                    BoxShadow(
+                                      color: Colors.redAccent.withOpacity(0.42),
+                                      blurRadius: 16,
+                                      spreadRadius: 4,
+                                    ),
+                                ],
+                              ),
+                              child: Icon(
+                                _isListening
+                                    ? Icons.mic_rounded
+                                    : Icons.mic_none_rounded,
+                                size: _isListening ? 24 : 20,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ),
