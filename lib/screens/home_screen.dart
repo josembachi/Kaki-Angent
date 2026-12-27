@@ -692,6 +692,8 @@ Ação executada: ${action.action}
 Resultado (sucesso=${result.success}):
 ${result.details ?? '(sem detalhes)'}
 
+Se o resultado contiver logs de diagnóstico (JSON com timestamp, trace_id, module, event, status e details), trata-o como evidência técnica da execução. Reconstrói a sequência cronológica usando os eventos e não inventes etapas ausentes. Identifica o destino (Termux, Kali Linux, automação Android ou desconhecido), comandos e códigos de saída quando disponíveis, se o output chegou ao terminal e se foi devolvido à IA para análise. Distingue explicitamente sucesso confirmado, falha confirmada e etapa sem confirmação nos logs. Se não houver logs suficientes, diz exactamente o que não foi possível confirmar.
+
 Responde ao utilizador em português natural, sem símbolos nem emojis, com um relatório curto e claro do que aconteceu:
 - O que foi feito
 - Resultado principal (inclui trechos importantes do output se houver)
