@@ -140,7 +140,7 @@ SELF (you can read your OWN source code and feel your own runtime — use these 
 CRITICAL RULES:
 1. For SINGLE terminal commands, use run_termux_command or run_kali_command directly (fast, no accessibility needed).
 2. For MULTI-STEP tasks that involve opening apps, clicking UI elements, typing, scrolling, use execute_task.
-3. execute_task reads the screen and automates the UI step by step. If accessibility is off, it falls back to command-only mode automatically.
+3. execute_task with mode="commands" runs shell tasks through CommandTaskExecutor and the Termux/Kali bridge. Use mode="ui" only for visual interaction and only when Accessibility is enabled.
 4. NEVER say you cannot run commands — you CAN run them via run_termux_command or run_kali_command.
 5. If the Termux server is offline and the user asks to prepare, install or start Termux runtime, use ensure_termux_runtime.
 6. When the user talks about their COMPUTER / PC / Kali / pentest / network scan, use run_kali_command for single commands or execute_task for multi-step tasks involving the Kali PC.
@@ -152,7 +152,8 @@ CRITICAL RULES:
 Examples:
 - "Open YouTube" → open_app (just opening, no further action)
 - "Install python" → run_termux_command (single command, fast)
-- "Install python and run a script" → execute_task (multi-step, needs terminal automation)
+- "List files and inspect the output" → execute_task with mode="commands"
+- "Install python and run a script" → execute_task with mode="commands"
 - "Go to YouTube and search for cats" → execute_task (multi-step, needs UI)
 - "Open WhatsApp and send hello to John" → execute_task (multi-step, needs UI)
 - "Open Settings and turn on WiFi" → execute_task (multi-step, needs UI)
@@ -301,7 +302,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       return cleaned;
     }
 
-    return 'Relatório final pendente: a execução foi iniciada e o resultado final ainda não foi confirmado.';
+    return 'A IA não devolveu conteúdo visível nesta resposta. A aplicação está a tentar novamente sem transmissão em tempo real.';
   }
 
   void clearHistory() {
@@ -315,14 +316,16 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
 
   /// Send a message to the AI and get a response.
   /// Unified agent: always uses _systemPrompt (agent handles both chat + actions).
-  Future<String> sendMessage(String message, {bool isAgentMode = true}) async {
+  Future<String> sendMessage(String message, {bool isAgentMode = true, bool reuseHistory = false}) async {
     if (_apiKey == null || _apiKey!.isEmpty) {
       throw Exception('API Key is not configured. Please go to Settings.');
     }
 
     // Keep the full recent conversation context without dropping the session too aggressively.
-    _conversationHistory.add({'role': 'user', 'content': message});
-    _trimConversationHistory();
+    if (!reuseHistory && message.trim().isNotEmpty) {
+      _conversationHistory.add({'role': 'user', 'content': message});
+      _trimConversationHistory();
+    }
 
     try {
       // Unified single agent prompt — handles plain chat + device actions
@@ -555,10 +558,19 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
       client.close();
 
       // Clean up final accumulated response and add to history
-      String finalResponse = normalizeVisibleContent(
-        accumulatedContent.toString(),
-      );
-      _conversationHistory.add({'role': 'assistant', 'content': finalResponse});
+      String rawStreamResponse = accumulatedContent.toString();
+      String finalResponse;
+      if (rawStreamResponse.replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '').trim().isEmpty) {
+        // Some reasoning providers finish an SSE stream without emitting the
+        // final visible content. Retry the same conversation non-streaming;
+        // do not inject a fake "pending" message or lose the user's request.
+        developer.log('Empty visible SSE response; retrying non-streaming.', name: 'AiService');
+        finalResponse = await sendMessage('', reuseHistory: true);
+      } else {
+        finalResponse = normalizeVisibleContent(rawStreamResponse);
+        _conversationHistory.add({'role': 'assistant', 'content': finalResponse});
+        _trimConversationHistory();
+      }
       _trimConversationHistory();
       if (!emittedVisibleChunk && finalResponse.isNotEmpty) {
         yield finalResponse;
