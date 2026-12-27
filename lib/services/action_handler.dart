@@ -286,6 +286,7 @@ class ActionHandler {
           }
           // Cada tarefa multi-etapas é registada em SQLite antes de executar.
           final manager = AgentJobManager(
+            traceId: traceId,
             runner: (taskGoal, report, isCancellationRequested) async {
               final accessibilityOn = await _screenAutomation.isServiceRunning();
               if (accessibilityOn) {
@@ -295,6 +296,7 @@ class ActionHandler {
                   appLauncher: _appLauncher,
                   shizukuService: _shizuku,
                   onProgress: (message) => report(message),
+                  traceId: traceId,
                 );
                 _currentExecutor = executor;
                 final watcher = Timer.periodic(const Duration(milliseconds: 250), (_) {
@@ -312,6 +314,7 @@ class ActionHandler {
                 termuxBridge: _termuxBridge,
                 kaliBridge: _kaliBridge,
                 onProgress: (message) => report(message),
+                traceId: traceId,
               );
               _currentCommandExecutor = executor;
               final watcher = Timer.periodic(const Duration(milliseconds: 250), (_) {
