@@ -17,9 +17,10 @@ mkdir -p "$HOME/.kali-agent"
 cp termux_bridge/agent_runtime.py "$HOME/.kali-agent/"
 export KALI_SERVER_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 bash termux_bridge/start_service.sh
+bash termux_bridge/install_boot.sh
 ```
 
-O token deve ser configurado também no cliente. Não o coloques no repositório nem em logs.
+O token deve ser configurado também no cliente, no campo **Termux Agent Runtime** das definições. Não o coloques no repositório nem em logs. O script guarda-o em `~/.kali-agent/runtime.env` com permissões restritas para permitir o arranque automático.
 
 Por omissão, o serviço escuta apenas em `127.0.0.1:8765`. Para acesso remoto, configura explicitamente `AGENT_BIND_HOST` numa rede de confiança e usa um túnel TLS. Não exponhas directamente a porta à Internet.
 
