@@ -15,7 +15,8 @@ class TaskHistoryScreen extends StatefulWidget {
 class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
   List<Map<String, dynamic>> _history = [];
   List<Map<String, Object?>> _durableTasks = [];
-  Map<String, dynamic>? _analytics;\n  List<Map<String, dynamic>> _diagnosticLogs = [];
+  Map<String, dynamic>? _analytics;
+  List<Map<String, dynamic>> _diagnosticLogs = [];
   bool _isLoading = true;
 
   @override
@@ -28,11 +29,13 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     setState(() => _isLoading = true);
     final history = await TaskHistoryLogger.readHistory();
     final analytics = await TaskHistoryLogger.getAnalytics();
-    final durableTasks = await AgentTaskDatabase.instance.listTasks(limit: 100);\n    final diagnosticLogs = await DiagnosticLogger.instance.read(limit: 100);
+    final durableTasks = await AgentTaskDatabase.instance.listTasks(limit: 100);
+    final diagnosticLogs = await DiagnosticLogger.instance.read(limit: 100);
     setState(() {
       _history = history;
       _durableTasks = durableTasks;
-      _analytics = analytics;\n      _diagnosticLogs = diagnosticLogs;
+      _analytics = analytics;
+      _diagnosticLogs = diagnosticLogs;
       _isLoading = false;
     });
   }
@@ -62,7 +65,25 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     }
   }
 
-  Future<void> _clearDiagnosticLogs() async {\n    final confirm = await showDialog<bool>(\n      context: context,\n      builder: (context) => AlertDialog(\n        title: const Text('Limpar logs do sistema?'),\n        content: const Text('Serão apagados apenas os logs técnicos. O histórico e as tarefas em execução serão preservados.'),\n        actions: [\n          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancelar')),\n          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Limpar', style: TextStyle(color: Colors.red))),\n        ],\n      ),\n    );\n    if (confirm == true) {\n      await DiagnosticLogger.instance.clear();\n      await _loadHistory();\n    }\n  }\n\n  Color _getStatusColor(String status) {
+  Future<void> _clearDiagnosticLogs() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Limpar logs do sistema?'),
+        content: const Text('Serão apagados apenas os logs técnicos. O histórico e as tarefas em execução serão preservados.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancelar')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Limpar', style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      await DiagnosticLogger.instance.clear();
+      await _loadHistory();
+    }
+  }
+
+  Color _getStatusColor(String status) {
     switch (status) {
       case 'Success':
         return Colors.green;
