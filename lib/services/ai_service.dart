@@ -660,7 +660,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         // fallback is not JSON and makes the command planner stop after retries.
         String content = (message['content'] ?? '').toString().trim();
         content = content
-            .replaceAll(RegExp(r'<think>[\\s\\S]*?</think>', dotAll: true), '')
+            .replaceAll(RegExp(r'<think>.*?</think>', dotAll: true), '')
             .trim();
         if (content.isEmpty) {
           final finishReason = (choices.first as Map)['finish_reason'] ??
