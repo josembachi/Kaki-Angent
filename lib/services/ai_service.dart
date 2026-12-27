@@ -594,7 +594,9 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
         final locationContext = await _locationContextSafe(prompt);
         final selfContext = SelfAwarenessService.instance.contextForAI();
         final messages = [
-          if (_useSystemPrompt) {'role': 'system', 'content': systemPrompt},
+          // The task-specific planner contract is mandatory. The user's
+          // "use system prompt" chat preference must not disable tool planning.
+          {'role': 'system', 'content': systemPrompt},
           if (locationContext.isNotEmpty) {'role': 'system', 'content': locationContext},
           if (selfContext.isNotEmpty) {'role': 'system', 'content': selfContext},
           {'role': 'user', 'content': prompt},
@@ -622,7 +624,7 @@ Answer questions, explain concepts, brainstorm, write emails/messages, and chat 
                 'model': _model,
                 'messages': messages,
                 'temperature': _temperature,
-                'max_tokens': _effectiveMaxTokens,
+                'max_tokens': _effectiveMaxTokens < 2048 ? 2048 : _effectiveMaxTokens,
               }),
             )
             .timeout(const Duration(minutes: 30));
