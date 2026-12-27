@@ -157,8 +157,9 @@ class ActionHandler {
         case 'run_termux_command':
           final command = action.params['command'] as String? ?? '';
           final terminal = TerminalService.instance;
-          terminal.logCmd(TerminalTarget.termux, command);
-          var termuxResult = await _termuxBridge.executeCommand(command);
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'COMMAND_ROUTED_TO_TERMUX', traceId: traceId, status: 'DISPATCHED', details: {'command': command.length > 1000 ? command.substring(0, 1000) : command}));
+          terminal.logCmd(TerminalTarget.termux, command, traceId: traceId);
+          var termuxResult = await _termuxBridge.executeCommand(command, traceId: traceId);
           var termuxStatus = termuxResult['status']?.toString() ?? 'error';
           if (termuxStatus == 'error' &&
               termuxResult['output']
@@ -175,14 +176,16 @@ class ActionHandler {
             );
             unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'RUNTIME_BOOTSTRAP_FINISHED', traceId: traceId, status: bootstrap['success'] == true ? 'SUCCESS' : 'FAILED'));
             if (bootstrap['success'] == true) {
-              termuxResult = await _termuxBridge.executeCommand(command);
+              termuxResult = await _termuxBridge.executeCommand(command, traceId: traceId);
             }
           }
           final tStatus = termuxResult['status']?.toString() ?? 'error';
           final tOutput = termuxResult['output']?.toString() ?? '';
-          terminal.logOutput(TerminalTarget.termux, tOutput);
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'TERMUX_RESULT_RECEIVED_BY_APP', traceId: traceId, status: tStatus.toUpperCase(), details: {'output_characters': tOutput.length, 'output_preview': tOutput.length > 1200 ? tOutput.substring(0, 1200) : tOutput, 'return_code': termuxResult['return_code']}));
+          terminal.logOutput(TerminalTarget.termux, tOutput, traceId: traceId);
           terminal.logResult(
             TerminalTarget.termux,
+            traceId: traceId,
             status: tStatus,
             returnCode: (termuxResult['return_code'] as num?)?.toInt(),
           );
@@ -199,13 +202,16 @@ class ActionHandler {
         case 'run_kali_command':
           final kaliCommand = action.params['command'] as String? ?? '';
           final terminal = TerminalService.instance;
-          terminal.logCmd(TerminalTarget.kali, kaliCommand);
-          final kaliResult = await _kaliBridge.executeCommand(kaliCommand);
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'COMMAND_ROUTED_TO_KALI', traceId: traceId, status: 'DISPATCHED', details: {'command': kaliCommand.length > 1000 ? kaliCommand.substring(0, 1000) : kaliCommand}));
+          terminal.logCmd(TerminalTarget.kali, kaliCommand, traceId: traceId);
+          final kaliResult = await _kaliBridge.executeCommand(kaliCommand, traceId: traceId);
           final kStatus = kaliResult['status']?.toString() ?? 'error';
           final kOutput = kaliResult['output']?.toString() ?? '';
-          terminal.logOutput(TerminalTarget.kali, kOutput);
+          unawaited(DiagnosticLogger.instance.log('EXECUTION_ROUTE', 'KALI_RESULT_RECEIVED_BY_APP', traceId: traceId, status: kStatus.toUpperCase(), details: {'output_characters': kOutput.length, 'output_preview': kOutput.length > 1200 ? kOutput.substring(0, 1200) : kOutput, 'return_code': kaliResult['return_code']}));
+          terminal.logOutput(TerminalTarget.kali, kOutput, traceId: traceId);
           terminal.logResult(
             TerminalTarget.kali,
+            traceId: traceId,
             status: kStatus,
             returnCode: (kaliResult['return_code'] as num?)?.toInt(),
           );
