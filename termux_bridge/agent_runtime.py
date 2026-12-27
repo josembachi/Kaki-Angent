@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+from contextlib import contextmanager
 import json
 import os
 import secrets
@@ -39,8 +40,20 @@ def connect_db() -> sqlite3.Connection:
     db.execute("PRAGMA busy_timeout=15000")
     return db
 
+@contextmanager
+def db_session():
+    db = connect_db()
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
 def init_db() -> None:
-    with connect_db() as db:
+    with db_session() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS jobs (
           id TEXT PRIMARY KEY, command TEXT NOT NULL, status TEXT NOT NULL,
@@ -65,7 +78,7 @@ def init_db() -> None:
 def record_event(job_id: str, kind: str, message: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     event = {"job_id": job_id, "type": kind, "message": message,
              "payload": payload or {}, "timestamp": time.time()}
-    with connect_db() as db:
+    with db_session() as db:
         db.execute("INSERT INTO events(job_id,event_type,message,payload,created_at) VALUES(?,?,?,?,?)",
                    (job_id, kind, message, json.dumps(payload or {}), event["timestamp"]))
     return event
@@ -98,7 +111,7 @@ async def emit(app: web.Application, job_id: str, kind: str, message: str, paylo
     await broadcast(app, record_event(job_id, kind, message, payload))
 
 async def run_job(app: web.Application, job_id: str) -> None:
-    with connect_db() as db:
+    with db_session() as db:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None or row["status"] != "queued":
             return
@@ -116,7 +129,7 @@ async def run_job(app: web.Application, job_id: str) -> None:
         stdout = stdout_b.decode(errors="replace")[-MAX_OUTPUT:]
         stderr = stderr_b.decode(errors="replace")[-MAX_OUTPUT:]
         code = process.returncode
-        with connect_db() as db:
+        with db_session() as db:
             current = db.execute("SELECT cancel_requested FROM jobs WHERE id=?", (job_id,)).fetchone()
             cancelled = bool(current and current["cancel_requested"])
             status = "cancelled" if cancelled else ("completed" if code == 0 else "failed")
@@ -128,12 +141,12 @@ async def run_job(app: web.Application, job_id: str) -> None:
         if process and process.returncode is None:
             process.kill()
             await process.wait()
-        with connect_db() as db:
+        with db_session() as db:
             db.execute("UPDATE jobs SET status='failed',error=?,updated_at=?,finished_at=? WHERE id=?",
                        ("Timeout após " + str(COMMAND_TIMEOUT) + " segundos.", time.time(), time.time(), job_id))
         await emit(app, job_id, "failed", "Tempo limite excedido.")
     except Exception as exc:
-        with connect_db() as db:
+        with db_session() as db:
             db.execute("UPDATE jobs SET status='failed',error=?,updated_at=?,finished_at=? WHERE id=?",
                        (str(exc), time.time(), time.time(), job_id))
         await emit(app, job_id, "failed", "Falha na execução.", {"error": str(exc)})
@@ -155,7 +168,7 @@ async def create_job(request: web.Request):
         raise web.HTTPBadRequest(text="Campo command obrigatório.")
     job_id = uuid.uuid4().hex
     now = time.time()
-    with connect_db() as db:
+    with db_session() as db:
         db.execute("INSERT INTO jobs(id,command,status,created_at,updated_at) VALUES(?,?,?,?,?)",
                    (job_id, command, "queued", now, now))
     await request.app["queue"].put(job_id)
@@ -163,12 +176,12 @@ async def create_job(request: web.Request):
     return web.json_response({"id": job_id, "status": "queued"}, status=202)
 
 async def list_jobs(request: web.Request):
-    with connect_db() as db:
+    with db_session() as db:
         rows = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100").fetchall()
     return web.json_response([row_to_dict(r) for r in rows])
 
 async def get_job(request: web.Request):
-    with connect_db() as db:
+    with db_session() as db:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (request.match_info["job_id"],)).fetchone()
     if row is None:
         raise web.HTTPNotFound(text="Tarefa não encontrada.")
@@ -176,7 +189,7 @@ async def get_job(request: web.Request):
 
 async def cancel_job(request: web.Request):
     job_id = request.match_info["job_id"]
-    with connect_db() as db:
+    with db_session() as db:
         row = db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row is None:
             raise web.HTTPNotFound(text="Tarefa não encontrada.")
@@ -192,7 +205,7 @@ async def cancel_job(request: web.Request):
 
 async def job_events(request: web.Request):
     job_id = request.match_info["job_id"]
-    with connect_db() as db:
+    with db_session() as db:
         rows = db.execute("SELECT * FROM events WHERE job_id=? ORDER BY id ASC LIMIT 500", (job_id,)).fetchall()
     return web.json_response([{"id": r["id"], "type": r["event_type"], "message": r["message"],
         "payload": json.loads(r["payload"]), "timestamp": r["created_at"]} for r in rows])
@@ -215,7 +228,7 @@ async def health(_request: web.Request):
     return web.json_response({"online": True, "runtime": "Kali Agent", "database": str(DB_PATH)})
 
 async def api_status(_request: web.Request):
-    with connect_db() as db:
+    with db_session() as db:
         total = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
         success = db.execute("SELECT COUNT(*) FROM jobs WHERE status='completed'").fetchone()[0]
         failed = db.execute("SELECT COUNT(*) FROM jobs WHERE status='failed'").fetchone()[0]
@@ -225,14 +238,14 @@ async def api_status(_request: web.Request):
         "stats": {"total": total, "success": success, "failed": failed, "running": running}})
 
 async def api_history(request: web.Request):
-    with connect_db() as db:
+    with db_session() as db:
         rows = db.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100").fetchall()
     return web.json_response([{"command": r["command"], "status": r["status"],
         "output": r["stdout"], "error": r["stderr"] or r["error"] or "",
         "return_code": r["exit_code"], "timestamp": r["created_at"]} for r in rows])
 
 async def clear_api_history(_request: web.Request):
-    with connect_db() as db:
+    with db_session() as db:
         db.execute("DELETE FROM events")
         db.execute("DELETE FROM jobs WHERE status NOT IN ('running','queued')")
     return web.json_response({"success": True})
@@ -242,7 +255,7 @@ async def api_run(request: web.Request):
     job_id = json.loads(created.text)["id"]
     deadline = time.monotonic() + COMMAND_TIMEOUT + 10
     while time.monotonic() < deadline:
-        with connect_db() as db:
+        with db_session() as db:
             row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
         if row and row["status"] in ("completed", "failed", "cancelled", "interrupted"):
             return web.json_response({
@@ -259,7 +272,7 @@ async def api_run(request: web.Request):
 async def on_startup(app: web.Application):
     init_db()
     # Restore queued jobs left in SQLite before the previous process stopped.
-    with connect_db() as db:
+    with db_session() as db:
         pending = db.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY created_at").fetchall()
     for row in pending:
         await app["queue"].put(row["id"])
