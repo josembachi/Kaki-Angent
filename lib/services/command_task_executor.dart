@@ -260,6 +260,7 @@ Decide the next commands to achieve the goal. If all steps are done, set is_comp
 Write reasoning and "report" in Portuguese with correct accents and cedillas (á, ç, é, ã, ó...). Never omit accents.''';
 
       // 2. Pedir à IA
+      unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'COMMAND_RESULTS_INCLUDED_IN_AI_CONTEXT', traceId: traceId, status: 'INCLUDED', details: {'step': step + 1, 'previous_results': results.length, 'context_characters': prompt.length, 'latest_output_preview': results.isEmpty ? '' : (results.last.output.length > 800 ? results.last.output.substring(0, 800) : results.last.output)}));
       String response;
       try {
         _cancelCompleter = Completer<void>();
@@ -289,7 +290,7 @@ Write reasoning and "report" in Portuguese with correct accents and cedillas (á
 
       // 3. Parse da resposta
       final parsed = _parseAiResponse(response);
-      unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'PLANNER_RESPONSE_PARSED', traceId: traceId, status: parsed == null ? 'INVALID' : 'SUCCESS', details: {'step': step + 1, 'commands': parsed?['commands'] is List ? (parsed!['commands'] as List).length : 0}));
+      unawaited(DiagnosticLogger.instance.log('MULTISTEP_AI', 'PLANNER_RESPONSE_PARSED', traceId: traceId, status: parsed == null ? 'INVALID' : 'SUCCESS', details: {'step': step + 1, 'commands': parsed?['commands'] is List ? (parsed!['commands'] as List).length : 0, 'is_complete': parsed?['is_complete'] == true, 'report_preview': (parsed?['report'] ?? '').toString().substring(0, (parsed?['report'] ?? '').toString().length > 800 ? 800 : (parsed?['report'] ?? '').toString().length)}));
       if (parsed == null) {
         consecutiveParseFails++;
         if (consecutiveParseFails >= 3) {
