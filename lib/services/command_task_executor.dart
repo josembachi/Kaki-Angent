@@ -168,7 +168,7 @@ NEVER output anything other than the JSON object.
       if (target == 'kali') {
         result = await _kaliBridge.executeCommand(cmd);
       } else {
-        result = await _termuxBridge.executeCommand(cmd);
+        result = await _termuxBridge.executeCommand(cmd, isCancellationRequested: () => _cancelled);
       }
 
       final status = result['status']?.toString() ?? 'error';
