@@ -47,7 +47,9 @@ class AgentJobManager {
   String _newId() => DateTime.now().microsecondsSinceEpoch.toString() +
       '-' + DateTime.now().millisecond.toString();
 
-  Future<void> initialize() => _database.recoverInterruptedTasks();
+  Future<void> initialize() async {
+    await _database.recoverInterruptedTasks();
+  }
 
   Future<AgentTask> createTask(String goal, {Map<String, dynamic> metadata = const {}}) async {
     final clean = goal.trim();
