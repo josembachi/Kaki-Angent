@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../main.dart';
 import '../services/task_history_logger.dart';
+import '../services/agent_task_database.dart';
 
 class TaskHistoryScreen extends StatefulWidget {
   const TaskHistoryScreen({super.key});
@@ -12,6 +13,7 @@ class TaskHistoryScreen extends StatefulWidget {
 
 class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
   List<Map<String, dynamic>> _history = [];
+  List<Map<String, Object?>> _durableTasks = [];
   Map<String, dynamic>? _analytics;
   bool _isLoading = true;
 
@@ -25,8 +27,10 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
     setState(() => _isLoading = true);
     final history = await TaskHistoryLogger.readHistory();
     final analytics = await TaskHistoryLogger.getAnalytics();
+    final durableTasks = await AgentTaskDatabase.instance.listTasks(limit: 100);
     setState(() {
       _history = history;
+      _durableTasks = durableTasks;
       _analytics = analytics;
       _isLoading = false;
     });
@@ -87,7 +91,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('Task History (${_history.length})'),
+        title: Text('Task History (${_history.length + _durableTasks.length})'),
         actions: [
           IconButton(
             icon: const Icon(Icons.delete),
@@ -97,7 +101,7 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : _history.isEmpty
+          : _history.isEmpty && _durableTasks.isEmpty
               ? const Center(child: Text('No task history found.'))
               : Column(
                   children: [
@@ -121,10 +125,57 @@ class _TaskHistoryScreenState extends State<TaskHistoryScreen> {
                       ),
                     Expanded(
                       child: ListView.builder(
-                        itemCount: _history.length,
+                        itemCount: _durableTasks.length + _history.length,
                         padding: const EdgeInsets.all(16),
                         itemBuilder: (context, index) {
-                          final task = _history[index];
+                          if (index < _durableTasks.length) {
+                            final job = _durableTasks[index];
+                            final status = job['status']?.toString() ?? 'unknown';
+                            final color = status == 'completed' ? Colors.green
+                                : status == 'failed' ? Colors.red
+                                : status == 'interrupted' ? Colors.orange
+                                : status == 'running' ? Colors.blue : Colors.grey;
+                            final created = DateTime.tryParse(job['created_at']?.toString() ?? '');
+                            final progress = (job['progress'] as num?)?.toDouble() ?? 0;
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              child: ExpansionTile(
+                                leading: Icon(
+                                  status == 'completed' ? Icons.check_circle
+                                      : status == 'failed' ? Icons.error
+                                      : status == 'interrupted' ? Icons.pause_circle
+                                      : status == 'running' ? Icons.sync : Icons.pending,
+                                  color: color,
+                                ),
+                                title: Text(job['goal']?.toString() ?? 'Agent task',
+                                  style: const TextStyle(fontWeight: FontWeight.bold)),
+                                subtitle: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(status.toUpperCase() +
+                                      (created == null ? '' : ' • ' + DateFormat('MMM d, HH:mm').format(created))),
+                                    const SizedBox(height: 6),
+                                    LinearProgressIndicator(value: progress, color: color),
+                                  ],
+                                ),
+                                children: [
+                                  ListTile(title: const Text('Task ID'), subtitle: SelectableText(job['id'].toString())),
+                                  if ((job['current_step'] ?? '').toString().isNotEmpty)
+                                    ListTile(title: const Text('Última etapa'), subtitle: Text(job['current_step'].toString())),
+                                  if ((job['result'] ?? '').toString().isNotEmpty)
+                                    ListTile(title: const Text('Resultado'), subtitle: SelectableText(job['result'].toString())),
+                                  if ((job['error'] ?? '').toString().isNotEmpty)
+                                    ListTile(title: const Text('Erro / recuperação'), subtitle: SelectableText(job['error'].toString())),
+                                  if (status == 'interrupted')
+                                    const Padding(
+                                      padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+                                      child: Text('Esta tarefa foi interrompida. Não foi repetida automaticamente para evitar duplicar comandos.'),
+                                    ),
+                                ],
+                              ),
+                            );
+                          }
+                          final task = _history[index - _durableTasks.length];
                           final date = DateTime.tryParse(task['timestamp'] ?? '');
                           final dateStr = date != null
                               ? DateFormat('MMM d, y h:mm a').format(date)
