@@ -399,20 +399,31 @@ class ActionHandler {
           break;
 
         case 'inspect_diagnostic_trace':
-          final requestedTrace = action.params['trace_id']?.toString() ?? traceId ?? '';
+          var requestedTrace = action.params['trace_id']?.toString() ?? traceId ?? '';
+          if (requestedTrace.isEmpty) {
+            final recent = await DiagnosticLogger.instance.read(limit: 100);
+            requestedTrace = recent.cast<Map<String, dynamic>?>()
+                .firstWhere((record) => (record?['trace_id'] ?? '').toString().isNotEmpty,
+                    orElse: () => null)?['trace_id']?.toString() ?? '';
+          }
           if (requestedTrace.isEmpty || requestedTrace.length > 160) {
             actionSucceeded = false;
-            result = 'É necessário indicar um trace_id válido para investigar a execução.';
+            result = jsonEncode({'message': 'Não existem execuções com trace_id nos logs disponíveis.', 'logs_available': true});
             break;
           }
           final traceRecords = await DiagnosticLogger.instance.read(
             limit: 500,
             traceId: requestedTrace,
           );
+          final relatedFailures = await DiagnosticLogger.instance.read(
+            limit: 100,
+            failuresOnly: true,
+          );
           result = jsonEncode({
             'trace_id': requestedTrace,
             'count': traceRecords.length,
             'logs': traceRecords,
+            'recent_failures': relatedFailures.where((record) => record['trace_id'] == requestedTrace).toList(),
           });
           break;
 
