@@ -120,6 +120,21 @@ async def auth_middleware(request: web.Request, handler):
 async def emit(app: web.Application, job_id: str, kind: str, message: str, payload=None):
     await broadcast(app, record_event(job_id, kind, message, payload))
 
+async def consume_output(stream: asyncio.StreamReader, app: web.Application,
+                        job_id: str, channel: str) -> bytes:
+    output = bytearray()
+    while True:
+        chunk = await stream.readline()
+        if not chunk:
+            break
+        output.extend(chunk)
+        if len(output) > MAX_OUTPUT:
+            del output[:-MAX_OUTPUT]
+        message = chunk.decode(errors="replace").rstrip()
+        if message:
+            await emit(app, job_id, "output", message, {"stream": channel})
+    return bytes(output)
+
 async def run_job(app: web.Application, job_id: str) -> None:
     with db_session() as db:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
@@ -135,9 +150,12 @@ async def run_job(app: web.Application, job_id: str) -> None:
             command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             cwd=str(ROOT), start_new_session=True)
         app["processes"][job_id] = process
-        stdout_b, stderr_b = await asyncio.wait_for(process.communicate(), timeout=COMMAND_TIMEOUT)
-        stdout = stdout_b.decode(errors="replace")[-MAX_OUTPUT:]
-        stderr = stderr_b.decode(errors="replace")[-MAX_OUTPUT:]
+        stdout_task = asyncio.create_task(consume_output(process.stdout, app, job_id, "stdout"))
+        stderr_task = asyncio.create_task(consume_output(process.stderr, app, job_id, "stderr"))
+        await asyncio.wait_for(process.wait(), timeout=COMMAND_TIMEOUT)
+        stdout_b, stderr_b = await asyncio.gather(stdout_task, stderr_task)
+        stdout = stdout_b.decode(errors="replace")
+        stderr = stderr_b.decode(errors="replace")
         code = process.returncode
         with db_session() as db:
             current = db.execute("SELECT cancel_requested FROM jobs WHERE id=?", (job_id,)).fetchone()
