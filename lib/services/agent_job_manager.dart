@@ -66,7 +66,7 @@ class AgentJobManager {
     final row = await _database.getTask(id);
     if (row == null) throw StateError('Tarefa não encontrada: ' + id);
     final status = row['status'] as String;
-    if (status != 'queued' && status != 'interrupted') {
+    if (status != 'queued') {
       throw StateError('Não é possível iniciar tarefa no estado ' + status);
     }
     final now = DateTime.now().toUtc().toIso8601String();
