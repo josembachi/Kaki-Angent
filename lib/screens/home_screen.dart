@@ -132,6 +132,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _initServices() async {
+    // Subscrever primeiro: o serviço nativo pode emitir eventos enquanto os
+    // restantes serviços estão a inicializar.
+    _liveSubscription ??= _liveVoiceService.events.listen(
+      _handleLiveEvent,
+      onError: (Object error, StackTrace stack) {
+        developer.log('Live voice event stream failed', error: error, stackTrace: stack);
+        if (mounted) setState(() => _liveStatus = 'Ligação de voz interrompida.');
+      },
+    );
+    _callkitSubscription ??= FlutterCallkitIncoming.onEvent.listen(
+      _handleCallkitEvent,
+    );
+
     await _aiService.init();
     await _notificationService.requestPermission();
     await _telegramService.init();
@@ -167,10 +180,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       onIncomingAction: _handleGuiAction,
     );
 
-    _liveSubscription = _liveVoiceService.events.listen(_handleLiveEvent);
-    _callkitSubscription = FlutterCallkitIncoming.onEvent.listen(
-      _handleCallkitEvent,
-    );
     final running = await _liveVoiceService.isServiceRunning();
     if (mounted) {
       setState(() {
@@ -181,21 +190,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   /// Abre o ecrã de chamada full-screen na mesma app.
-  void _openCallScreen({required bool isLive}) {
-    // Inicia mic + serviços de chamada
-    if (isLive) {
-      _liveVoiceService.startLiveSession();
+  Future<void> _openCallScreen({required bool isLive}) async {
+    // Só avançar quando o serviço nativo confirmar que recebeu o pedido de arranque.
+    if (mounted) {
       setState(() {
-        _isLive = true;
-        _liveStatus = 'Chamada ativa • Ouvindo...';
-      });
-    } else {
-      _liveVoiceService.startCallkitListen();
-      setState(() {
-        _isListening = true;
-        _liveStatus = 'Chamada ativa • Ouvindo...';
+        _liveStatus = 'A iniciar microfone...';
       });
     }
+    final started = isLive
+        ? await _liveVoiceService.startLiveSession()
+        : await _liveVoiceService.startCallkitListen();
+    if (!started) {
+      if (mounted) {
+        setState(() {
+          _isLive = false;
+          _isListening = false;
+          _liveStatus = 'Não foi possível iniciar o serviço de voz.';
+        });
+      }
+      await _endCallKit(silent: true);
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _isLive = isLive;
+      _isListening = !isLive;
+      _liveStatus = 'Serviço iniciado. A preparar microfone...';
+    });
     Navigator.push(
       context,
       PageRouteBuilder(
@@ -234,7 +255,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           final extra = event.body is Map ? event.body['extra'] as Map? : null;
           final isLive = extra?['isLive'] == true;
           // Abre o CallScreen na mesma app (sem nova aba) — mic + timer + UI
-          _openCallScreen(isLive: isLive);
+          await _openCallScreen(isLive: isLive);
         }
         break;
       case Event.actionCallDecline:
@@ -304,8 +325,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case 'session_started':
         setState(() {
           _isLive = true;
-          _liveStatus = 'Live iniciado.';
+          _liveStatus = 'Live iniciado. A preparar microfone...';
           _isMuted = event['muted'] == true;
+        });
+        break;
+      case 'microphone_ready':
+        setState(() {
+          _isLive = true;
+          _liveStatus = 'A ouvir...';
         });
         break;
       case 'session_stopped':
@@ -371,7 +398,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case 'speech_error':
         setState(() {
           _isListening = false;
-          _liveStatus = 'Erro no microfone.';
+          _liveStatus = 'Erro no microfone: ' + (event['code']?.toString() ?? 'falha desconhecida');
         });
         break;
       case 'panic_triggered':
