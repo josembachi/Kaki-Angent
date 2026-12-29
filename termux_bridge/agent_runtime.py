@@ -88,7 +88,7 @@ def record_event(job_id: str, kind: str, message: str, payload: dict[str, Any] |
         event["payload"]["trace_id"] = row["trace_id"]
     with db_session() as db:
         db.execute("INSERT INTO events(job_id,event_type,message,payload,created_at) VALUES(?,?,?,?,?)",
-                   (job_id, kind, message, json.dumps(payload or {}), event["timestamp"]))
+                   (job_id, kind, message, json.dumps(event["payload"]), event["timestamp"]))
     return event
 
 async def broadcast(app: web.Application, event: dict[str, Any]) -> None:
