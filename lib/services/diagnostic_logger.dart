@@ -18,11 +18,11 @@ class DiagnosticLogger {
 
   String _redact(String value) {
     var text = value;
-    text = text.replaceAll(RegExp(r'(authorization\\s*[:=]\\s*bearer\\s+)\\S+', caseSensitive: false), r'$1[REDACTED]');
-    text = text.replaceAll(RegExp(r'(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|client[_-]?secret)(\\s*[:=]\\s*)[^\\s,;]+', caseSensitive: false), r'$1$2[REDACTED]');
-    text = text.replaceAll(RegExp(r'\\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b'), '[REDACTED_TOKEN]');
-    text = text.replaceAll(RegExp(r'(https?://[^:/\\s]+:)[^@/\\s]+(@)', caseSensitive: false), r'$1[REDACTED]$2');
-    text = text.replaceAll(RegExp(r'(-u\\s+[^:\\s]+:)[^\\s]+', caseSensitive: false), r'$1[REDACTED]');
+    text = text.replaceAll(RegExp(r'(authorization\s*[:=]\s*bearer\s+)\S+', caseSensitive: false), r'$1[REDACTED]');
+    text = text.replaceAll(RegExp(r'(api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|client[_-]?secret)(\s*[:=]\s*)[^\s,;]+', caseSensitive: false), r'$1$2[REDACTED]');
+    text = text.replaceAll(RegExp(r'\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b'), '[REDACTED_TOKEN]');
+    text = text.replaceAll(RegExp(r'(https?://[^:/\s]+:)[^@/\s]+(@)', caseSensitive: false), r'$1[REDACTED]$2');
+    text = text.replaceAll(RegExp(r'(-u\s+[^:\s]+:)[^\s]+', caseSensitive: false), r'$1[REDACTED]');
     return text.length > 1200 ? text.substring(0, 1200) : text;
   }
 
@@ -59,7 +59,7 @@ class DiagnosticLogger {
           if (durationMs != null) 'duration_ms': durationMs,
           'details': safeDetails,
         });
-        await file.writeAsString('$record\\n', mode: FileMode.append, flush: false);
+        await file.writeAsString('$record\n', mode: FileMode.append, flush: false);
         await _trim(file);
       } catch (_) {
         // Diagnostics must never interrupt the application being diagnosed.
@@ -76,13 +76,13 @@ class DiagnosticLogger {
     if (length <= _maxBytes && lines.length <= _maxLines) return;
     final retained = lines.length > _maxLines
         ? lines.sublist(lines.length - _maxLines) : lines;
-    var output = retained.join('\\n');
+    var output = retained.join('\n');
     while (utf8.encode(output).length > _maxBytes && output.isNotEmpty) {
-      final cut = output.indexOf('\\n');
+      final cut = output.indexOf('\n');
       if (cut < 0) break;
       output = output.substring(cut + 1);
     }
-    await file.writeAsString(output.isEmpty ? '' : '$output\\n', flush: true);
+    await file.writeAsString(output.isEmpty ? '' : '$output\n', flush: true);
   }
 
   Future<List<Map<String, dynamic>>> read({int limit = 250, String? traceId,
