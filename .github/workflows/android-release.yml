@@ -1,4 +1,5 @@
 name: Android release artifacts
+# Re-run CI after the trace instrumentation analyzer fix
 
 on:
   workflow_dispatch:
