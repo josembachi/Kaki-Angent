@@ -56,6 +56,7 @@ def init_db() -> None:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS jobs (
           id TEXT PRIMARY KEY, command TEXT NOT NULL, status TEXT NOT NULL,
+          trace_id TEXT,
           created_at REAL NOT NULL, updated_at REAL NOT NULL,
           started_at REAL, finished_at REAL, exit_code INTEGER,
           stdout TEXT NOT NULL DEFAULT '', stderr TEXT NOT NULL DEFAULT '',
@@ -70,6 +71,9 @@ def init_db() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_events_job ON events(job_id, id);
         """)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)").fetchall()}
+        if "trace_id" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN trace_id TEXT")
         db.execute("""UPDATE jobs SET status='interrupted', updated_at=?,
           error='Runtime terminou antes de confirmar a conclusão.'
           WHERE status IN ('running','waiting')""", (time.time(),))
@@ -77,6 +81,11 @@ def init_db() -> None:
 def record_event(job_id: str, kind: str, message: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     event = {"job_id": job_id, "type": kind, "message": message,
              "payload": payload or {}, "timestamp": time.time()}
+    with db_session() as db:
+        row = db.execute("SELECT trace_id FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if row and row["trace_id"]:
+        event["trace_id"] = row["trace_id"]
+        event["payload"]["trace_id"] = row["trace_id"]
     with db_session() as db:
         db.execute("INSERT INTO events(job_id,event_type,message,payload,created_at) VALUES(?,?,?,?,?)",
                    (job_id, kind, message, json.dumps(payload or {}), event["timestamp"]))
@@ -203,13 +212,14 @@ async def create_job(request: web.Request):
     if not command:
         raise web.HTTPBadRequest(text="Campo command obrigatório.")
     job_id = uuid.uuid4().hex
+    trace_id = str(body.get("trace_id", "")).strip()[:128] or None
     now = time.time()
     with db_session() as db:
-        db.execute("INSERT INTO jobs(id,command,status,created_at,updated_at) VALUES(?,?,?,?,?)",
-                   (job_id, command, "queued", now, now))
+        db.execute("INSERT INTO jobs(id,command,status,created_at,updated_at,trace_id) VALUES(?,?,?,?,?,?)",
+                   (job_id, command, "queued", now, now, trace_id))
     await request.app["queue"].put(job_id)
     await emit(request.app, job_id, "queued", "Tarefa adicionada à fila.")
-    return web.json_response({"id": job_id, "status": "queued"}, status=202)
+    return web.json_response({"id": job_id, "status": "queued", "trace_id": trace_id}, status=202)
 
 async def list_jobs(request: web.Request):
     with db_session() as db:
