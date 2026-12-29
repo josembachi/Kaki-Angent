@@ -113,9 +113,10 @@ class _HackerHeaderState extends State<HackerHeader>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  _logo(),
+              if (!widget.compact)
+                Row(
+                  children: [
+                    _logo(),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -182,35 +183,48 @@ class _HackerHeaderState extends State<HackerHeader>
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              _sparkRow(
-                'CPU',
-                '${_cpuPct.toStringAsFixed(3)}%',
-                _cpu.values,
-                _accent,
-              ),
-              const SizedBox(height: 6),
-              _sparkRow(
-                'RAM',
-                _ramGb(),
-                _ram.values,
-                _cyan,
-                max: 100,
-              ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    '▽ RX ${_fmtKb(_rxKbs)}/s   △ TX ${_fmtKb(_txKbs)}/s',
-                    style: mono?.copyWith(fontSize: 9, color: _dim),
-                  ),
-                  Text(
-                    '${_monitor.coreCount} CORES',
-                    style: mono?.copyWith(fontSize: 9, color: _dim),
-                  ),
-                ],
-              ),
+              if (widget.compact) ...[
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('CPU ${_cpuPct.toStringAsFixed(1)}%', style: mono?.copyWith(fontSize: 9, color: _accent)),
+                    Text('RAM ${_ramGb()}', style: mono?.copyWith(fontSize: 9, color: _cyan)),
+                    Text('RX ${_fmtKb(_rxKbs)}  TX ${_fmtKb(_txKbs)}', style: mono?.copyWith(fontSize: 9, color: _dim)),
+                    Text('${_monitor.coreCount}C', style: mono?.copyWith(fontSize: 9, color: _dim)),
+                  ],
+                ),
+              ] else ...[
+                const SizedBox(height: 10),
+                _sparkRow(
+                  'CPU',
+                  '${_cpuPct.toStringAsFixed(3)}%',
+                  _cpu.values,
+                  _accent,
+                ),
+                const SizedBox(height: 6),
+                _sparkRow(
+                  'RAM',
+                  _ramGb(),
+                  _ram.values,
+                  _cyan,
+                  max: 100,
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '▽ RX ${_fmtKb(_rxKbs)}/s   △ TX ${_fmtKb(_txKbs)}/s',
+                      style: mono?.copyWith(fontSize: 9, color: _dim),
+                    ),
+                    Text(
+                      '${_monitor.coreCount} CORES',
+                      style: mono?.copyWith(fontSize: 9, color: _dim),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),

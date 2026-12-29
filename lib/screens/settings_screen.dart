@@ -47,6 +47,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   late TextEditingController _kaliHostController;
   late TextEditingController _kaliPortController;
   late TextEditingController _kaliTokenController;
+  late TextEditingController _termuxTokenController;
   bool _kaliOnline = false;
   bool _obscureKey = true;
   bool _telegramEnabled = false;
@@ -99,6 +100,10 @@ class _SettingsScreenState extends State<SettingsScreen>
       text: widget.kaliBridge.port.toString(),
     );
     _kaliTokenController = TextEditingController(text: widget.kaliBridge.token);
+    _termuxTokenController = TextEditingController();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) _termuxTokenController.text = prefs.getString('termux_server_token') ?? '';
+    });
     _maxSteps = widget.aiService.rawMaxSteps.toDouble();
     _disableMaxSteps = widget.aiService.disableMaxSteps;
     _temperature = widget.aiService.temperature;
@@ -117,6 +122,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _kaliHostController.addListener(_autoSave);
     _kaliPortController.addListener(_autoSave);
     _kaliTokenController.addListener(_autoSave);
+    _termuxTokenController.addListener(_autoSave);
 
     _checkPermissions();
     _loadLocationStatus();
@@ -296,6 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _kaliHostController.removeListener(_autoSave);
     _kaliPortController.removeListener(_autoSave);
     _kaliTokenController.removeListener(_autoSave);
+    _termuxTokenController.removeListener(_autoSave);
     _apiKeyController.dispose();
     _baseUrlController.dispose();
     _modelController.dispose();
@@ -304,6 +311,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _kaliHostController.dispose();
     _kaliPortController.dispose();
     _kaliTokenController.dispose();
+    _termuxTokenController.dispose();
     super.dispose();
   }
 
@@ -371,6 +379,8 @@ class _SettingsScreenState extends State<SettingsScreen>
       port: int.tryParse(_kaliPortController.text) ?? 8765,
       token: _kaliTokenController.text,
     );
+    SharedPreferences.getInstance().then((prefs) =>
+      prefs.setString('termux_server_token', _termuxTokenController.text.trim()));
   }
 
   Future<void> _fetchModels() async {
@@ -991,6 +1001,30 @@ class _SettingsScreenState extends State<SettingsScreen>
                   _autoSave();
                 },
                 contentPadding: EdgeInsets.zero,
+              ),
+            ],
+          ),
+
+          // Local Termux runtime authentication
+          _buildSettingsCard(
+            icon: Icons.terminal_rounded,
+            title: 'Termux Agent Runtime',
+            subtitle: 'Token de autenticação do servidor local SQLite/WebSocket',
+            isDark: isDark,
+            children: [
+              TextField(
+                controller: _termuxTokenController,
+                obscureText: true,
+                decoration: _buildInputDecoration(
+                  labelText: 'Termux Runtime Token',
+                  hintText: 'Token configurado em KALI_SERVER_TOKEN',
+                  prefixIcon: const Icon(Icons.key_rounded, size: 18),
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Usa o mesmo valor definido no Termux antes de iniciar agent_runtime.py. O token fica guardado nas definições da aplicação.',
+                style: TextStyle(fontSize: 12),
               ),
             ],
           ),

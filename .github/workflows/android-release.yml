@@ -1,8 +1,16 @@
 name: Android release artifacts
+# Re-run CI after the trace instrumentation analyzer fix
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+      - chore/kali-agent-security-and-branding
   push:
+    branches:
+      - fix/agent-command-loop-reliability
+      - feat/kali-agent-observability
     tags:
       - "v*"
 
@@ -15,6 +23,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Termux/Kali runtime
+        run: |
+          python -m pip install -r termux_bridge/requirements.txt
+          python -m py_compile termux_bridge/agent_runtime.py termux_bridge/cloud_poller.py
+          bash -n termux_bridge/start_service.sh termux_bridge/install_boot.sh kali-server/start_remote.sh
+          python -m unittest discover -s termux_bridge -p "test_*.py" -v
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -22,11 +41,14 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: "3.47.7"
           cache: true
 
       - name: Resolve dependencies
         run: flutter pub get
+
+      - name: Analyze application source
+        run: flutter analyze lib test --no-fatal-warnings --no-fatal-infos
 
       - name: Run tests
         run: flutter test
@@ -48,5 +70,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: private-agent-android
+          name: kali-agent-android
           path: dist/*

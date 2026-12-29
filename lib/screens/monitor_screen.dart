@@ -1,15 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import '../services/autopilot_service.dart';
 import '../services/system_monitor_service.dart';
 import '../services/self_awareness_service.dart';
 import '../widgets/realtime_graph.dart';
 
 /// Tela de monitorização em tempo real estilo `htop`/`bmon`.
 class MonitorScreen extends StatefulWidget {
-  final Future<void> Function(String directive)? onBrainOrder;
-
-  const MonitorScreen({super.key, this.onBrainOrder});
+  const MonitorScreen({super.key});
 
   @override
   State<MonitorScreen> createState() => _MonitorScreenState();
@@ -17,8 +14,6 @@ class MonitorScreen extends StatefulWidget {
 
 class _MonitorScreenState extends State<MonitorScreen> {
   final SystemMonitorService _monitor = SystemMonitorService.instance;
-  final TextEditingController _quickOrderController = TextEditingController();
-
   final CircularBuffer _cpu = CircularBuffer(80);
   final CircularBuffer _ram = CircularBuffer(80);
   final CircularBuffer _netRx = CircularBuffer(80);
@@ -53,7 +48,6 @@ class _MonitorScreenState extends State<MonitorScreen> {
   void dispose() {
     _sub?.cancel();
     _mindSub?.cancel();
-    _quickOrderController.dispose();
     super.dispose();
   }
 
@@ -113,67 +107,6 @@ class _MonitorScreenState extends State<MonitorScreen> {
               ]),
               const SizedBox(height: 10),
               _selfMindPanel(s),
-              const SizedBox(height: 10),
-              _panel('DIRECT ORDER', _accent, [
-                const Text(
-                  'Escreve a ordem imediata do CÉREBRO para o escravo.',
-                  style: TextStyle(fontSize: 11, letterSpacing: 0.5),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _quickOrderController,
-                  minLines: 2,
-                  maxLines: 4,
-                  decoration: InputDecoration(
-                    hintText: 'Ex.: abre o WhatsApp e envia uma mensagem ao João',
-                    hintStyle: const TextStyle(color: Colors.white38),
-                    filled: true,
-                    fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(color: _accent.withValues(alpha: 0.4)),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: () async {
-                      final text = _quickOrderController.text.trim();
-                      if (text.isEmpty) return;
-
-                      if (!AutopilotService.instance.enabled) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Auto-piloto desligado: o Cérebro não executa ordens em modo normal.',
-                            ),
-                          ),
-                        );
-                        return;
-                      }
-
-                      if (widget.onBrainOrder != null) {
-                        await widget.onBrainOrder!(text);
-                        _quickOrderController.clear();
-                      } else {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Cérebro não está ligado a esta vista.'),
-                          ),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.send_rounded),
-                    label: const Text('ORDEM DO CÉREBRO'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: _accent,
-                      foregroundColor: Colors.black,
-                    ),
-                  ),
-                ),
-              ]),
               const SizedBox(height: 10),
               Row(
                 children: [

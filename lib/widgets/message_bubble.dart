@@ -23,7 +23,7 @@ class MessageBubble extends StatelessWidget {
     final sealColor = isFutureMode() ? FutureColors.accent : Colors.amber;
 
     return Align(
-      alignment: Alignment.centerLeft,
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: CustomPaint(
         // Selo do Autopiloto: moldura tracejada com a mesma forma da bolha.
         foregroundPainter: isAutopilot || isCerebro
@@ -31,9 +31,9 @@ class MessageBubble extends StatelessWidget {
             : null,
         child: Container(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.72,
+            maxWidth: MediaQuery.of(context).size.width * 0.88,
           ),
-          margin: const EdgeInsets.only(left: 8, right: 8, top: 4, bottom: 4),
+          margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(
             color: isUser
