@@ -23,6 +23,12 @@ class DiagnosticTrace {
     return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
+  factory DiagnosticTrace.fromTraceId(String traceId, {String? taskId}) => DiagnosticTrace._(
+        traceId: traceId,
+        spanId: _id().substring(0, 16),
+        taskId: taskId,
+      );
+
   factory DiagnosticTrace.start({String? taskId}) => DiagnosticTrace._(
         traceId: _id(),
         spanId: _id().substring(0, 16),
