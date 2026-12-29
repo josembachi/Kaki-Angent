@@ -133,7 +133,7 @@ class AgentJobManager {
       payloadJson: jsonEncode(payload));
     unawaited(DiagnosticLogger.instance.log('BACKGROUND_JOB', type,
       level: type == 'failed' ? 'ERROR' : 'INFO', status: type.toUpperCase(),
-      traceId: _traceId, operationId: id, details: {'task_event': type}));
+      traceId: _traceId, taskId: id, operationId: id, details: {'task_event': type}));
     _events.add(AgentTaskEvent(taskId: id, type: type, message: message,
       payload: payload, createdAt: DateTime.now().toUtc()));
   }
