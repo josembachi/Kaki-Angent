@@ -110,7 +110,7 @@ class TermuxBridgeService {
           created.statusCode.toString() + '): ' + created.body};
       }
       final jobId = jsonDecode(created.body)['id']?.toString();
-      unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'TASK_ACCEPTED_BY_RUNTIME', traceId: traceId, status: 'ACCEPTED', traceId: traceId, operationId: jobId));
+      unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'TASK_ACCEPTED_BY_RUNTIME', traceId: traceId, status: 'ACCEPTED', operationId: jobId));
       if (jobId == null || jobId.isEmpty) {
         return {'status': 'error', 'output': 'O runtime não devolveu um identificador de tarefa.'};
       }
