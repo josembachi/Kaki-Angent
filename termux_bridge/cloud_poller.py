@@ -79,6 +79,17 @@ class CloudBridge:
         last_event_id = 0
         started_reported = False
         while True:
+            # Check whether ChatGPT requested cancellation in the cloud queue.
+            cloud_status_code, cloud_status = await self.request(
+                session, CLOUD_URL, f"/tasks/{cloud_id}", self.cloud_headers)
+            cloud_task = cloud_status.get("task") if isinstance(cloud_status, dict) else None
+            if cloud_status_code == 200 and cloud_task and cloud_task.get("status") == "cancelled":
+                await self.request(session, LOCAL_URL, f"/api/jobs/{local_id}/cancel",
+                    self.local_headers, "POST", {})
+                await self.cloud_event(session, cloud_id, "TASK_INTERRUPTED", "CANCELLED",
+                    {"local_job_id": local_id, "reason": "Cancelamento solicitado através do ChatGPT."})
+                return
+
             code, job = await self.request(session, LOCAL_URL, f"/api/jobs/{local_id}",
                 self.local_headers)
             if code != 200:
