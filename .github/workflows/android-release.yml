@@ -9,6 +9,7 @@ on:
   push:
     branches:
       - fix/agent-command-loop-reliability
+      - feat/kali-agent-observability
     tags:
       - "v*"
 
@@ -39,7 +40,6 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          # Keep CI on the Flutter line compatible with AGP 8.11.1 / Gradle 8.14 / Kotlin 2.2.20.
           flutter-version: "3.47.7"
           cache: true
 
