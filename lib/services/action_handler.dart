@@ -328,12 +328,15 @@ class ActionHandler {
                   _currentExecutor = null;
                 }
               }
+              final commandTrace = activeTrace.child();
               final executor = CommandTaskExecutor(
                 aiService: aiService,
                 termuxBridge: _termuxBridge,
                 kaliBridge: _kaliBridge,
                 onProgress: (message) => report(message),
-                traceId: activeTraceId,
+                traceId: commandTrace.traceId,
+                spanId: commandTrace.spanId,
+                parentSpanId: commandTrace.parentSpanId,
               );
               _currentCommandExecutor = executor;
               final watcher = Timer.periodic(const Duration(milliseconds: 250), (_) {
