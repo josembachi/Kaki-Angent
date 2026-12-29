@@ -27,6 +27,17 @@ class RuntimeDatabaseTests(unittest.TestCase):
             row = db.execute("SELECT status FROM jobs WHERE id='job-running'").fetchone()
         self.assertEqual(row["status"], "interrupted")
 
+    def test_trace_id_is_persisted_and_returned_in_events(self):
+        now = 2.0
+        with agent_runtime.connect_db() as db:
+            db.execute(
+                "INSERT INTO jobs(id,command,status,created_at,updated_at,trace_id) VALUES(?,?,?,?,?,?)",
+                ("job-trace", "echo trace", "queued", now, now, "trace-example-123"),
+            )
+        event = agent_runtime.record_event("job-trace", "queued", "queued")
+        self.assertEqual(event.get("trace_id"), "trace-example-123")
+        self.assertEqual(event["payload"].get("trace_id"), "trace-example-123")
+
     def test_task_events_are_persisted(self):
         with agent_runtime.connect_db() as db:
             db.execute(
