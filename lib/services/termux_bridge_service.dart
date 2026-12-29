@@ -103,14 +103,14 @@ class TermuxBridgeService {
         return {'status': 'error', 'output': 'Token do runtime Termux não configurado nas definições.'};
       }
       final created = await http.post(Uri.parse(_baseUrl + '/api/jobs'),
-        headers: _headers, body: jsonEncode({'command': trimmed}))
+        headers: _headers, body: jsonEncode({'command': trimmed, if (traceId != null) 'trace_id': traceId}))
         .timeout(const Duration(seconds: 10));
       if (created.statusCode != 202) {
         return {'status': 'error', 'output': 'Não foi possível criar a tarefa (HTTP ' +
           created.statusCode.toString() + '): ' + created.body};
       }
       final jobId = jsonDecode(created.body)['id']?.toString();
-      unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'TASK_ACCEPTED_BY_RUNTIME', traceId: traceId, status: 'ACCEPTED', operationId: jobId));
+      unawaited(DiagnosticLogger.instance.log('TERMUX_RUNTIME', 'TASK_ACCEPTED_BY_RUNTIME', traceId: traceId, status: 'ACCEPTED', traceId: traceId, operationId: jobId));
       if (jobId == null || jobId.isEmpty) {
         return {'status': 'error', 'output': 'O runtime não devolveu um identificador de tarefa.'};
       }
