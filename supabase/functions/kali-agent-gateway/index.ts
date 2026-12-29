@@ -1,145 +1,30 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-
-const cors = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-kali-agent-key",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Content-Type": "application/json",
-};
-const json = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), { status, headers: cors });
-
-async function sha256(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"authorization, x-client-info, apikey, content-type, x-kali-agent-key","Access-Control-Allow-Methods":"GET, POST, OPTIONS","Content-Type":"application/json"};
+const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:cors});
+const rpc=(id:unknown,result:unknown)=>json({jsonrpc:"2.0",id,result});
+const rpcError=(id:unknown,code:number,message:string)=>json({jsonrpc:"2.0",id,error:{code,message}});
+async function sha256(v:string){const d=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v));return [...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,"0")).join("");}
+function serverKey(){const s=Deno.env.get("SUPABASE_SECRET_KEYS");if(s){try{const k=JSON.parse(s);if(k.default)return k.default;}catch{}}const k=Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");if(!k)throw new Error("Supabase server key unavailable");return k;}
+const tools=[
+{name:"inspect_agent",description:"Consulta o estado do gateway e actividade recente do Kali Agent. Não executa comandos.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
+{name:"execute_task",description:"Envia um comando para a fila do runtime Kali Agent/Termux. Devolve task_id para seguir eventos e resultado. Operações destrutivas exigem confirmação explícita e confirmed_by_user=true.",inputSchema:{type:"object",properties:{command:{type:"string"},confirmed_by_user:{type:"boolean",description:"Só true após confirmação explícita do utilizador para operação destrutiva."}},required:["command"],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true}},
+{name:"list_recent_tasks",description:"Lista tarefas recentes, estados, resultados e erros.",inputSchema:{type:"object",properties:{limit:{type:"integer",minimum:1,maximum:50}},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
+{name:"get_task_status",description:"Consulta estado, resultado e erro de uma tarefa.",inputSchema:{type:"object",properties:{task_id:{type:"string"}},required:["task_id"],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
+{name:"get_execution_trace",description:"Obtém eventos de execução: recepção, validação, fila, início, output, conclusão e falhas. Usa after_event_id para paginação.",inputSchema:{type:"object",properties:{task_id:{type:"string"},after_event_id:{type:"integer",minimum:0}},required:["task_id"],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
+{name:"get_live_output",description:"Obtém novos eventos e stdout/stderr de uma tarefa desde after_event_id.",inputSchema:{type:"object",properties:{task_id:{type:"string"},after_event_id:{type:"integer",minimum:0}},required:["task_id"],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false}},
+{name:"cancel_task",description:"Solicita cancelamento de uma tarefa ainda na fila ou em execução.",inputSchema:{type:"object",properties:{task_id:{type:"string"}},required:["task_id"],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:true}}
+];
+async function callTool(db:any,name:string,a:any){
+ if(name==="inspect_agent"){const {data,error}=await db.from("kali_tasks").select("id,status,device_id,created_at,updated_at").order("created_at",{ascending:false}).limit(10);if(error)throw error;return {gateway_online:true,runtime_seen:!!data?.some((x:any)=>x.device_id),recent_tasks:data??[]};}
+ if(name==="execute_task"){const c=String(a.command??"").trim();if(!c||c.length>8000)throw new Error("O comando deve ter 1 a 8000 caracteres.");const dangerous=/(rm\s+-rf|mkfs\.|dd\s+if=|shutdown|reboot|poweroff|wipefs|DROP\s+DATABASE|chmod\s+-R\s+777|sudo\s+rm)/i.test(c);if(dangerous&&a.confirmed_by_user!==true)throw new Error("Comando destrutivo bloqueado: pede confirmação explícita e volta a chamar confirmed_by_user=true.");const trace=crypto.randomUUID();const {data,error}=await db.from("kali_tasks").insert({command:c,trace_id:trace,requested_by:"chatgpt"}).select("*").single();if(error)throw error;await db.from("kali_events").insert({task_id:data.id,trace_id:trace,event_type:"TASK_ACCEPTED_BY_GATEWAY",component:"MCP_GATEWAY",status:"QUEUED",payload:{command_length:c.length}});return {accepted:true,task_id:data.id,trace_id:trace,status:data.status};}
+ if(name==="list_recent_tasks"){const n=Math.min(50,Math.max(1,Number(a.limit??15)));const {data,error}=await db.from("kali_tasks").select("*").order("created_at",{ascending:false}).limit(n);if(error)throw error;return {tasks:data??[]};}
+ if(name==="get_task_status"){const {data,error}=await db.from("kali_tasks").select("*").eq("id",String(a.task_id)).maybeSingle();if(error)throw error;if(!data)throw new Error("Tarefa não encontrada.");return {task:data};}
+ if(name==="get_execution_trace"||name==="get_live_output"){const {data,error}=await db.from("kali_events").select("*").eq("task_id",String(a.task_id)).gt("id",Math.max(0,Number(a.after_event_id??0))).order("id",{ascending:true}).limit(500);if(error)throw error;return {task_id:a.task_id,events:data??[],next_after_event_id:data?.length?data[data.length-1].id:Number(a.after_event_id??0)};}
+ if(name==="cancel_task"){const now=new Date().toISOString();const {data,error}=await db.from("kali_tasks").update({status:"cancelled",updated_at:now,finished_at:now}).eq("id",String(a.task_id)).in("status",["queued","claimed","running"]).select("*").maybeSingle();if(error)throw error;if(!data)throw new Error("Tarefa inexistente ou já terminada.");await db.from("kali_events").insert({task_id:data.id,trace_id:data.trace_id,event_type:"TASK_CANCEL_REQUESTED",component:"MCP_GATEWAY",status:"CANCELLED",payload:{}});return {cancel_requested:true,task_id:data.id};}
+ throw new Error("Ferramenta desconhecida.");
 }
-function serverKey(): string {
-  const named = Deno.env.get("SUPABASE_SECRET_KEYS");
-  if (named) {
-    try { const keys = JSON.parse(named); if (keys.default) return keys.default; } catch { /* legacy fallback */ }
-  }
-  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  if (!legacy) throw new Error("Supabase server key unavailable");
-  return legacy;
-}
-
-Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  const url = new URL(req.url);
-  const path = url.pathname.replace(/^\/kali-agent-gateway/, "").replace(/\/$/, "") || "/";
-  if (req.method === "GET" && path === "/health") return json({ online: true, service: "kali-agent-gateway", version: 1 });
-
-  const rawKey = req.headers.get("x-kali-agent-key") ?? "";
-  if (rawKey.length < 24) return json({ error: "Unauthorized" }, 401);
-  let db;
-  try {
-    db = createClient(Deno.env.get("SUPABASE_URL")!, serverKey(), { auth: { persistSession: false } });
-  } catch (error) { return json({ error: "Gateway configuration error", detail: String(error) }, 500); }
-
-  const { data: key, error: keyError } = await db.from("kali_api_keys")
-    .select("id,role").eq("key_hash", await sha256(rawKey)).eq("active", true).maybeSingle();
-  if (keyError || !key) return json({ error: "Unauthorized" }, 401);
-  await db.from("kali_api_keys").update({ last_used_at: new Date().toISOString() }).eq("id", key.id);
-  const role = key.role as string;
-  const readBody = async () => { try { return await req.json(); } catch { return {}; } };
-
-  if (req.method === "POST" && path === "/tasks" && role === "chatgpt") {
-    const input = await readBody();
-    const command = String(input.command ?? "").trim();
-    if (!command || command.length > 8000) return json({ error: "command must contain 1-8000 characters" }, 400);
-    const { data, error } = await db.from("kali_tasks").insert({
-      command, trace_id: input.trace_id ?? crypto.randomUUID(), requested_by: "chatgpt",
-    }).select("*").single();
-    if (error) return json({ error: error.message }, 500);
-    await db.from("kali_events").insert({
-      task_id: data.id, trace_id: data.trace_id, event_type: "TASK_ACCEPTED_BY_GATEWAY",
-      component: "GATEWAY", status: "QUEUED", payload: { command_length: command.length },
-    });
-    return json({ accepted: true, task: data }, 202);
-  }
-
-  if (req.method === "POST" && path === "/claim" && role === "device") {
-    const input = await readBody();
-    const deviceId = String(input.device_id ?? "termux-runtime").slice(0, 128);
-    const { data: next, error } = await db.from("kali_tasks").select("*")
-      .eq("status", "queued").order("created_at", { ascending: true }).limit(1).maybeSingle();
-    if (error) return json({ error: error.message }, 500);
-    if (!next) return json({ task: null, idle: true });
-    const now = new Date().toISOString();
-    const { data: task, error: claimError } = await db.from("kali_tasks")
-      .update({ status: "claimed", device_id: deviceId, claimed_at: now, updated_at: now })
-      .eq("id", next.id).eq("status", "queued").select("*").maybeSingle();
-    if (claimError) return json({ error: claimError.message }, 500);
-    if (!task) return json({ task: null, idle: true, race_lost: true });
-    await db.from("kali_events").insert({
-      task_id: task.id, trace_id: task.trace_id, event_type: "TASK_CLAIMED_BY_DEVICE",
-      component: "TERMUX_RUNTIME", status: "CLAIMED", payload: { device_id: deviceId },
-    });
-    return json({ task });
-  }
-
-  if (req.method === "GET" && path === "/tasks" && role === "chatgpt") {
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") ?? 25)));
-    const { data, error } = await db.from("kali_tasks").select("*")
-      .order("created_at", { ascending: false }).limit(limit);
-    return error ? json({ error: error.message }, 500) : json({ tasks: data ?? [] });
-  }
-
-  const match = path.match(/^\/tasks\/([0-9a-f-]+)(?:\/(events|cancel))?$/i);
-  if (match) {
-    const taskId = match[1], sub = match[2] ?? "";
-    if (req.method === "GET" && sub === "" && role === "chatgpt") {
-      const { data, error } = await db.from("kali_tasks").select("*").eq("id", taskId).maybeSingle();
-      if (error) return json({ error: error.message }, 500);
-      return data ? json({ task: data }) : json({ error: "Task not found" }, 404);
-    }
-    if (req.method === "GET" && sub === "events" && role === "chatgpt") {
-      const { data, error } = await db.from("kali_events").select("*")
-        .eq("task_id", taskId).order("id", { ascending: true }).limit(1000);
-      return error ? json({ error: error.message }, 500) : json({ events: data ?? [] });
-    }
-    if (req.method === "POST" && sub === "events" && role === "device") {
-      const input = await readBody();
-      const eventType = String(input.event_type ?? "").slice(0, 80);
-      const component = String(input.component ?? "TERMUX_RUNTIME").slice(0, 80);
-      const status = String(input.status ?? "INFO").slice(0, 40);
-      if (!eventType) return json({ error: "event_type required" }, 400);
-      const { data: task, error } = await db.from("kali_tasks").select("id,trace_id")
-        .eq("id", taskId).maybeSingle();
-      if (error || !task) return json({ error: "Task not found" }, 404);
-      const payload = input.payload && typeof input.payload === "object" ? input.payload : {};
-      const { error: eventError } = await db.from("kali_events").insert({
-        task_id: taskId, trace_id: task.trace_id, event_type: eventType, component, status, payload,
-      });
-      if (eventError) return json({ error: eventError.message }, 500);
-      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-      if (eventType === "TASK_STARTED") { patch.status = "running"; patch.started_at = new Date().toISOString(); }
-      if (eventType === "TASK_COMPLETED") {
-        const confirmed = payload.execution_confirmed === true && Number(payload.exit_code) === 0;
-        patch.status = confirmed ? "completed" : "failed";
-        patch.result = payload;
-        patch.error = confirmed ? null : "Runtime did not confirm a successful exit code.";
-        patch.finished_at = new Date().toISOString();
-      }
-      if (eventType === "TASK_FAILED" || eventType === "TASK_INTERRUPTED") {
-        patch.status = eventType === "TASK_FAILED" ? "failed" : "interrupted";
-        patch.error = String(payload.error ?? eventType);
-        patch.finished_at = new Date().toISOString();
-      }
-      if (Object.keys(patch).length > 1) {
-        const { error: updateError } = await db.from("kali_tasks").update(patch).eq("id", taskId);
-        if (updateError) return json({ error: updateError.message }, 500);
-      }
-      return json({ accepted: true, task_id: taskId, trace_id: task.trace_id });
-    }
-    if (req.method === "POST" && sub === "cancel" && role === "chatgpt") {
-      const now = new Date().toISOString();
-      const { data, error } = await db.from("kali_tasks")
-        .update({ status: "cancelled", updated_at: now, finished_at: now })
-        .eq("id", taskId).in("status", ["queued", "claimed", "running"]).select("*").maybeSingle();
-      if (error) return json({ error: error.message }, 500);
-      return data ? json({ task: data }) : json({ error: "Task is not cancellable or does not exist" }, 409);
-    }
-  }
-  return json({ error: "Not found" }, 404);
-});
+async function handleMcp(req:Request,db:any){if(req.method==="GET")return new Response("MCP Streamable HTTP. Envia JSON-RPC por POST.",{status:405,headers:cors});const b=await req.json().catch(()=>null);if(!b||b.jsonrpc!=="2.0"||!b.method)return rpcError(b?.id??null,-32600,"Invalid JSON-RPC request");const id=b.id??null,m=String(b.method);if(m.startsWith("notifications/"))return new Response(null,{status:202,headers:cors});if(m==="initialize")return rpc(id,{protocolVersion:b.params?.protocolVersion??"2025-03-26",capabilities:{tools:{listChanged:false}},serverInfo:{name:"kali-agent",version:"1.0.0"}});if(m==="ping")return rpc(id,{});if(m==="tools/list")return rpc(id,{tools});if(m==="tools/call"){try{const result=await callTool(db,String(b.params?.name??""),b.params?.arguments??{});return rpc(id,{content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result,isError:false});}catch(e){return rpc(id,{content:[{type:"text",text:String(e instanceof Error?e.message:e)}],isError:true});}}return rpcError(id,-32601,"Method not found");}
+Deno.serve(async(req:Request)=>{if(req.method==="OPTIONS")return new Response("ok",{headers:cors});const u=new URL(req.url),path=u.pathname.replace(/^\/kali-agent-gateway/,"").replace(/\/$/,"")||"/";if(req.method==="GET"&&path==="/health")return json({online:true,service:"kali-agent-gateway",version:2,mcp:true});const raw=req.headers.get("x-kali-agent-key")??"";if(raw.length<24)return json({error:"Unauthorized"},401);let db:any;try{db=createClient(Deno.env.get("SUPABASE_URL")!,serverKey(),{auth:{persistSession:false}});}catch(e){return json({error:"Gateway configuration error",detail:String(e)},500);}const {data:key,error}=await db.from("kali_api_keys").select("id,role").eq("key_hash",await sha256(raw)).eq("active",true).maybeSingle();if(error||!key)return json({error:"Unauthorized"},401);await db.from("kali_api_keys").update({last_used_at:new Date().toISOString()}).eq("id",key.id);const role=key.role as string;if(path==="/mcp"&&role==="chatgpt")return handleMcp(req,db);
+const read=async()=>{try{return await req.json();}catch{return {};}};if(req.method==="POST"&&path==="/claim"&&role==="device"){const a=await read(),device=String(a.device_id??"termux-runtime").slice(0,128);const {data:n,error:e}=await db.from("kali_tasks").select("*").eq("status","queued").order("created_at",{ascending:true}).limit(1).maybeSingle();if(e)return json({error:e.message},500);if(!n)return json({task:null,idle:true});const now=new Date().toISOString();const {data:t,error:ce}=await db.from("kali_tasks").update({status:"claimed",device_id:device,claimed_at:now,updated_at:now}).eq("id",n.id).eq("status","queued").select("*").maybeSingle();if(ce)return json({error:ce.message},500);if(!t)return json({task:null,idle:true,race_lost:true});await db.from("kali_events").insert({task_id:t.id,trace_id:t.trace_id,event_type:"TASK_CLAIMED_BY_DEVICE",component:"TERMUX_RUNTIME",status:"CLAIMED",payload:{device_id:device}});return json({task:t});}
+const match=path.match(/^\/tasks\/([0-9a-f-]+)(?:\/(events|cancel))?$/i);if(match){const id=match[1],sub=match[2]??"";if(req.method==="GET"&&role==="chatgpt"&&sub===""){const {data,error}=await db.from("kali_tasks").select("*").eq("id",id).maybeSingle();if(error)return json({error:error.message},500);return data?json({task:data}):json({error:"Not found"},404);}if(req.method==="GET"&&role==="chatgpt"&&sub==="events"){const {data,error}=await db.from("kali_events").select("*").eq("task_id",id).order("id",{ascending:true}).limit(1000);return error?json({error:error.message},500):json({events:data??[]});}if(req.method==="POST"&&role==="device"&&sub==="events"){const a=await read(),type=String(a.event_type??"").slice(0,80);if(!type)return json({error:"event_type required"},400);const {data:t,error}=await db.from("kali_tasks").select("id,trace_id").eq("id",id).maybeSingle();if(error||!t)return json({error:"Task not found"},404);const p=a.payload&&typeof a.payload==="object"?a.payload:{};const {error:ee}=await db.from("kali_events").insert({task_id:id,trace_id:t.trace_id,event_type:type,component:String(a.component??"TERMUX_RUNTIME").slice(0,80),status:String(a.status??"INFO").slice(0,40),payload:p});if(ee)return json({error:ee.message},500);const patch:any={updated_at:new Date().toISOString()};if(type==="TASK_STARTED"){patch.status="running";patch.started_at=new Date().toISOString();}if(type==="TASK_COMPLETED"){const ok=p.execution_confirmed===true&&Number(p.exit_code)===0;patch.status=ok?"completed":"failed";patch.result=p;patch.error=ok?null:"Runtime did not confirm exit code zero.";patch.finished_at=new Date().toISOString();}if(type==="TASK_FAILED"||type==="TASK_INTERRUPTED"){patch.status=type==="TASK_FAILED"?"failed":"interrupted";patch.error=String(p.error??type);patch.finished_at=new Date().toISOString();}if(Object.keys(patch).length>1){const {error:ue}=await db.from("kali_tasks").update(patch).eq("id",id);if(ue)return json({error:ue.message},500);}return json({accepted:true,task_id:id});}if(req.method==="POST"&&role==="chatgpt"&&sub==="cancel"){const now=new Date().toISOString();const {data,error}=await db.from("kali_tasks").update({status:"cancelled",updated_at:now,finished_at:now}).eq("id",id).in("status",["queued","claimed","running"]).select("*").maybeSingle();if(error)return json({error:error.message},500);return data?json({task:data}):json({error:"Not cancellable"},409);}}
+if(req.method==="POST"&&path==="/tasks"&&role==="chatgpt"){const a=await read(),c=String(a.command??"").trim();if(!c||c.length>8000)return json({error:"Invalid command"},400);const trace=crypto.randomUUID();const {data,error}=await db.from("kali_tasks").insert({command:c,trace_id:trace,requested_by:"chatgpt"}).select("*").single();if(error)return json({error:error.message},500);await db.from("kali_events").insert({task_id:data.id,trace_id:trace,event_type:"TASK_ACCEPTED_BY_GATEWAY",component:"GATEWAY",status:"QUEUED",payload:{}});return json({accepted:true,task:data},202);}return json({error:"Not found"},404);});
